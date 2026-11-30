@@ -583,7 +583,13 @@ class Process(multiprocessing.Process, state.State):
             elif self.is_shutting_down:
                 LOGGER.info('Requeueing pending message due to shutdown')
                 self.reject(message, True)
-                self.on_ready_to_stop()
+                # Keep the IOLoop running until the connections have closed
+                # so that any ack/nack frames still buffered by pika are
+                # written to the socket. on_connection_closed invokes
+                # on_ready_to_stop once the last connection is closed.
+                self.shutdown_connections()
+                if all(c.is_closed for c in self.connections.values()):
+                    self.on_ready_to_stop()
             else:
                 LOGGER.warning('Exiting invoke_consumer without processing, '
                                'this should not happen. State: %s',
@@ -1125,16 +1131,20 @@ class Process(multiprocessing.Process, state.State):
             LOGGER.warning('Stop requested but already waiting to shut down')
             return
 
-        # Stop consuming and close AMQP connections
-        self.shutdown_connections()
-
-        # Wait until the consumer has finished processing to shutdown
+        # If a message is being processed, wait for it to finish before
+        # touching the connections. Cancelling the consumer here would close
+        # the channel as soon as RabbitMQ acknowledges the cancel, and the
+        # in-flight message could no longer publish, ack, or nack on it.
+        # reset_state invokes shutdown_connections once processing completes.
         if self.is_processing:
             LOGGER.info('Waiting for consumer to finish processing')
             self.set_state(self.STATE_STOP_REQUESTED)
             if signum == signal.SIGTERM:
                 signal.siginterrupt(signal.SIGTERM, False)
             return
+
+        # Stop consuming and close AMQP connections
+        self.shutdown_connections()
 
     def stop_consumer(self):
         """Stop the consumer object and allow it to do a clean shutdown if it

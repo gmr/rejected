@@ -467,3 +467,99 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         yield self.wait_for_ioloop_stop(stop)
         self.assertEqual(stop.call_count, 1)
         self.assertTrue(self._obj.is_stopped)
+
+    def stop_setup(self, state):
+        """Prepare a process with a single open, consuming mock connection.
+
+        :param int state: the state to place the process in
+        :returns: the process and the mock connection
+
+        """
+        mock_process = self.mock_setup()
+        mock_process.consumer_lock = locks.Lock()
+        mock_conn = mock.Mock(spec=process.Connection)
+        mock_conn.is_running = True
+        mock_conn.is_closed = False
+        mock_process.connections['MockConnection'] = mock_conn
+        mock_process.state = state
+        return mock_process, mock_conn
+
+    def new_message(self, channel=None):
+        """Create a message delivered on the ``MockConnection`` connection.
+
+        :param mock.Mock channel: the channel the message was delivered on
+        :rtype: rejected.data.Message
+
+        """
+        return data.Message('MockConnection', channel or mock.Mock(),
+                            mocks.METHOD, mocks.PROPERTIES, mocks.BODY, False)
+
+    def test_stop_while_processing_leaves_connections_open(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_PROCESSING)
+        with mock.patch('rejected.process.signal.siginterrupt'):
+            mock_process.stop(signal.SIGTERM)
+        self.assertTrue(mock_process.is_waiting_to_shutdown)
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
+
+    def test_stop_while_idle_shuts_down_connections(self):
+        mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
+        mock_process.stop(signal.SIGABRT)
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
+
+    def test_reset_state_after_stop_requested_shuts_down_connections(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_STOP_REQUESTED)
+        mock_process.reset_state()
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
+
+    @testing.gen_test
+    def test_in_flight_message_completes_before_connections_shut_down(self):
+        """A stop that arrives mid-message must not close the channel until
+        the consumer has published and the message has been acked.
+
+        """
+        mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
+        channel = mock.Mock()
+        events = []
+
+        @gen.coroutine
+        def execute(_message, _measurement):
+            mock_process.stop(signal.SIGABRT)
+            events.append(('stop', mock_conn.shutdown.call_count))
+            channel.basic_publish(exchange='', routing_key='key', body='')
+            events.append(('publish', mock_conn.shutdown.call_count))
+            raise gen.Return(data.MESSAGE_ACK)
+
+        mock_process.consumer.execute.side_effect = execute
+        yield mock_process.invoke_consumer(self.new_message(channel))
+
+        self.assertEqual(events, [('stop', 0), ('publish', 0)])
+        self.assertEqual(channel.basic_publish.call_count, 1)
+        self.assertEqual(channel.basic_ack.call_count, 1)
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
+        self.assertTrue(mock_process.is_shutting_down)
+
+    @testing.gen_test
+    def test_pending_message_during_shutdown_waits_for_connections(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_SHUTTING_DOWN)
+        mock_conn.is_running = False
+        with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
+            yield mock_process.invoke_consumer(self.new_message())
+            self.assertEqual(ready.call_count, 0)
+            mock_conn.is_closed = True
+            mock_process.on_connection_closed('MockConnection')
+            self.assertEqual(ready.call_count, 1)
+
+    @testing.gen_test
+    def test_pending_message_during_shutdown_with_closed_connections(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_SHUTTING_DOWN)
+        mock_conn.is_running = False
+        mock_conn.is_closed = True
+        with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
+            yield mock_process.invoke_consumer(self.new_message())
+            self.assertEqual(ready.call_count, 1)

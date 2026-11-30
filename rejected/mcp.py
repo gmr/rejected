@@ -45,10 +45,10 @@ class MasterControlProgram(state.State):
     """Master Control Program keeps track of and manages consumer processes."""
 
     DEFAULT_CONSUMER_QTY = 1
-    MAX_SHUTDOWN_WAIT = 10
     MAX_UNRESPONSIVE_COUNT = 3
     POLL_INTERVAL = 60.0
     POLL_RESULTS_INTERVAL = 3.0
+    SHUTDOWN_TIMEOUT = 5.0
     SHUTDOWN_WAIT = 1
 
     def __init__(self, config, consumer=None, profile=None, quantity=None):
@@ -92,6 +92,13 @@ class MasterControlProgram(state.State):
         self.poll_interval = config.application.get('poll_interval',
                                                     self.POLL_INTERVAL)
         LOGGER.debug('Set process poll interval to %.2f', self.poll_interval)
+
+        # How long to wait for consumer processes to finish any in-flight
+        # message and exit on their own before they are forcibly killed
+        self.shutdown_timeout = float(
+            config.application.get('shutdown_timeout', self.SHUTDOWN_TIMEOUT))
+        LOGGER.debug('Set process shutdown timeout to %.2f',
+                     self.shutdown_timeout)
 
     def active_processes(self, use_cache=True):
         """Return a list of all active processes, pruning dead ones
@@ -669,16 +676,21 @@ class MasterControlProgram(state.State):
                 except OSError:
                     pass
 
-        # Wait for them to finish up to MAX_SHUTDOWN_WAIT
-        for iteration in range(0, self.MAX_SHUTDOWN_WAIT):
+        # Wait for them to finish up to shutdown_timeout seconds
+        deadline = time.time() + self.shutdown_timeout
+        while True:
             processes = len(self.active_processes(False))
             if not processes:
                 break
 
-            LOGGER.info('Waiting on %i active processes to shut down (%i/%i)',
-                        processes, iteration, self.MAX_SHUTDOWN_WAIT)
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+
+            LOGGER.info('Waiting up to %.1f seconds for %i active processes '
+                        'to shut down', remaining, processes)
             try:
-                time.sleep(0.5)
+                time.sleep(min(0.5, remaining))
             except KeyboardInterrupt:
                 break
 

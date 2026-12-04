@@ -101,6 +101,8 @@ class ConsumerConfig(pydantic.BaseModel):
     max_errors: int = 5
     error_exchange: str | None = None
     sentry_dsn: str | None = None
+    posthog_api_key: str | None = None
+    posthog_host: str | None = None
     drop_exchange: str | None = None
     drop_invalid_messages: bool | None = None
     message_type: str | None = None
@@ -119,6 +121,8 @@ class Config(pydantic.BaseModel):
     )
     schema_registry: SchemaRegistryConfig | None = None
     sentry_dsn: str | None = None
+    posthog_api_key: str | None = None
+    posthog_host: str | None = None
     stats: StatsConfig = pydantic.Field(default_factory=StatsConfig)
     connections: dict[str, ConnectionConfig] = pydantic.Field(
         default_factory=dict, alias='Connections'

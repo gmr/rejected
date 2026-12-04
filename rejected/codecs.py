@@ -108,7 +108,9 @@ class Codec:
                         'message_type is required for Avro decoding'
                     )
                 schema = await self._avro_schema(message_type)
-                return fastavro.schemaless_reader(io.BytesIO(body), schema)
+                return fastavro.schemaless_reader(
+                    io.BytesIO(body), schema, None
+                )
 
             return _decode_body(body, content_type)
         except DecodeError:
@@ -350,6 +352,7 @@ def _load_json(value: bytes | str) -> typing.Any:
 
 def _load_msgpack(value: bytes) -> typing.Any:
     """Deserialize a MessagePack value."""
+    assert umsgpack is not None
     try:
         return umsgpack.unpackb(value)
     except ValueError as error:

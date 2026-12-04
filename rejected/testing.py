@@ -245,14 +245,16 @@ class AsyncTestCase(unittest.IsolatedAsyncioTestCase):
         original_log = self.consumer._log_exception
 
         def _capture_log(
-            ctx_: models.ProcessingContext, msg_format: str, *args: typing.Any
+            ctx: models.ProcessingContext, msg_format: str, *args: typing.Any
         ) -> None:
             import sys
 
-            self.exc_info = sys.exc_info()  # type: ignore[assignment]
-            original_log(ctx_, msg_format, *args)
+            exc_info = sys.exc_info()
+            if exc_info[0] is not None:
+                self.exc_info = exc_info
+            original_log(ctx, msg_format, *args)
 
-        self.consumer._log_exception = _capture_log  # type: ignore[assignment]
+        self.consumer._log_exception = _capture_log
 
         await self.consumer.execute(ctx)
 

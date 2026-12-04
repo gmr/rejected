@@ -3,6 +3,7 @@
 Application:
   poll_interval: 10.0
   # sentry_dsn: https://[YOUR-SENTRY-DSN]
+  # posthog_api_key: phc_[YOUR-PROJECT-API-KEY]
   stats:
     log: True
     prometheus:
@@ -39,6 +40,7 @@ Application:
           consume: False
           confirm: False
       # sentry_dsn: https://[YOUR-SENTRY-DSN]
+      # posthog_api_key: phc_[YOUR-PROJECT-API-KEY]
       qty: 1
       queue: test
       ack: True

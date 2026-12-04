@@ -47,7 +47,7 @@ class GarbageCollectorMixin:
     async def on_finish(self) -> None:
         """Used to initiate the garbage collection"""
         if hasattr(super(), 'on_finish'):
-            await super().on_finish()  # type: ignore[misc]
+            await super().on_finish()  # ty: ignore[missing-attribute]
         self._cycles_left -= 1
         if self._cycles_left <= 0:
             num_collected = gc.collect()

@@ -113,7 +113,7 @@ the config), messages that exceed the retry count will be dropped. If a
 
 !!! note
     Unhandled exceptions raised by a consumer are caught by rejected, logged,
-    reported to Sentry (if configured), and treated as unhandled errors that
+    reported to Sentry and PostHog (if configured), and treated as unhandled errors that
     requeue the message and increment the error counter.
 
 ## Message Type Validation

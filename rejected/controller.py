@@ -19,7 +19,12 @@ try:
 except ImportError:
     sentry_sdk = None
 
-from . import __version__, mcp
+try:
+    import posthog
+except ImportError:
+    posthog = None
+
+from . import __version__, log, mcp
 from . import config as config_module
 
 LOGGER = logging.getLogger(__name__)
@@ -51,6 +56,29 @@ class Controller:
                 init_kwargs['environment'] = os.environ['ENVIRONMENT']
             sentry_sdk.init(**init_kwargs)
             self._sentry_client = True
+        self._posthog_client: typing.Any = None
+        self._setup_posthog()
+
+    def _setup_posthog(self) -> None:
+        """Make the PostHog client agree with the current configuration.
+
+        Create a new client if the configuration has an API key, replace
+        the handler of the old client, then shut the old client down.
+
+        """
+        old, self._posthog_client = self._posthog_client, None
+        if posthog and self.config.posthog_api_key:
+            properties = {'rejected_version': __version__}
+            if os.environ.get('ENVIRONMENT'):
+                properties['environment'] = os.environ['ENVIRONMENT']
+            self._posthog_client = posthog.Posthog(
+                self.config.posthog_api_key,
+                host=self.config.posthog_host,
+                super_properties=properties,
+            )
+        log.PostHogHandler.install(self._posthog_client)
+        if old:
+            old.shutdown()
 
     def run(self) -> None:
         """Run the application: set up signals, start MCP, block until
@@ -82,9 +110,12 @@ class Controller:
                 self._shutdown_requested = True
             except Exception:
                 exc_info = sys.exc_info()
-                if self._sentry_client:
+                if self._sentry_client and sentry_sdk:
                     LOGGER.debug('Sending exception to sentry')
                     sentry_sdk.capture_exception(exc_info)
+                if self._posthog_client:
+                    LOGGER.debug('Sending exception to PostHog')
+                    self._posthog_client.capture_exception(exc_info)
                 raise
             finally:
                 # Always stop children on the main thread once the run loop
@@ -100,6 +131,7 @@ class Controller:
                 self.config = config_module.load(self.args.config)
                 if self.config.logging:
                     logging.config.dictConfig(self.config.logging)
+                self._setup_posthog()
             except (FileNotFoundError, ValueError) as exc:
                 LOGGER.error(
                     'Failed to reload configuration: %s — restarting '

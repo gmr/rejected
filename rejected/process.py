@@ -24,14 +24,20 @@ import pika.spec
 
 try:
     import sentry_sdk
-    from sentry_sdk import logging as sentry_logging
+    import sentry_sdk.integrations.logging
 except ImportError:
-    sentry_sdk, sentry_logging = None, None
+    sentry_sdk = None
+
+try:
+    import posthog
+except ImportError:
+    posthog = None
 
 from . import (
     __version__,
     codecs,
     connection,
+    log,
     measurement,
     models,
     state,
@@ -113,6 +119,7 @@ class Process(multiprocessing.Process, state.State):
         self.last_stats_time: float | None = None
         self.prepend_path: str | None = None
         self.sentry_client: bool | None = None
+        self.posthog_client: typing.Any = None
         self.state = self.STATE_INITIALIZING
         self.state_start = time.time()
         self.statsd: statsd.Client | None = None
@@ -806,14 +813,21 @@ class Process(multiprocessing.Process, state.State):
         self.sentry_client = self.setup_sentry(
             self._kwargs['config'], self.consumer_name
         )
+        self.posthog_client = self.setup_posthog(self._kwargs['config'])
 
-        if not self.is_stopped:
-            try:
-                self.ioloop.run_forever()
-            except KeyboardInterrupt:
-                LOGGER.warning('CTRL-C while waiting for clean shutdown')
-            finally:
-                self._complete_pending_tasks()
+        try:
+            if not self.is_stopped:
+                try:
+                    self.ioloop.run_forever()
+                except KeyboardInterrupt:
+                    LOGGER.warning('CTRL-C while waiting for clean shutdown')
+                finally:
+                    self._complete_pending_tasks()
+        finally:
+            # The child exits with os._exit, which skips the PostHog atexit
+            # flush, so flush the queued events here.
+            if self.posthog_client:
+                self.posthog_client.shutdown()
 
     def _complete_pending_tasks(self) -> None:
         """Run any tasks scheduled during shutdown (consumer.shutdown and
@@ -855,7 +869,7 @@ class Process(multiprocessing.Process, state.State):
         :param ctx: optional processing context for the message being handled
 
         """
-        if not self.sentry_client:
+        if not self.sentry_client or not sentry_sdk:
             LOGGER.debug('No sentry_client, aborting')
             return
 
@@ -871,6 +885,32 @@ class Process(multiprocessing.Process, state.State):
             scope.set_extra('message', message)
             scope.set_extra('time_spent', duration)
             sentry_sdk.capture_exception(exc_info, scope=scope)
+
+    def send_exception_to_posthog(
+        self,
+        exc_info: (
+            tuple[type[BaseException], BaseException, types.TracebackType]
+            | tuple[None, None, None]
+        ),
+        ctx: models.ProcessingContext | None = None,
+    ) -> None:
+        """Send an exception to PostHog if enabled.
+
+        :param tuple exc_info: exception information as returned from
+            :func:`sys.exc_info`
+        :param ctx: optional processing context for the message being handled
+
+        """
+        if not self.posthog_client:
+            LOGGER.debug('No posthog_client, aborting')
+            return
+        if isinstance(exc_info[1], log.IGNORED_EXCEPTIONS):
+            return
+        properties = log.posthog_properties(
+            ctx or log.processing_context.get()
+        )
+        LOGGER.debug('Sending exception to PostHog')
+        self.posthog_client.capture_exception(exc_info, properties=properties)
 
     def setup(self) -> None:
         """Initialize the consumer, setting up needed attributes and connecting
@@ -915,16 +955,15 @@ class Process(multiprocessing.Process, state.State):
         sentry_dsn = self.consumer_config.sentry_dsn or cfg.sentry_dsn
         if not sentry_sdk or not sentry_dsn:
             return False
-        kwargs = {
+        kwargs: dict[str, typing.Any] = {
             'dsn': sentry_dsn,
             'send_default_pii': False,
-            'ignore_errors': [
-                'rejected.consumer.ConsumerException',
-                'rejected.consumer.MessageException',
-                'rejected.consumer.ProcessingException',
-            ],
+            # Classes, not names: Sentry matches classes by subclass
+            'ignore_errors': list(log.IGNORED_EXCEPTIONS),
             'integrations': [
-                sentry_logging.LoggingIntegration(level=None, event_level=None)
+                sentry_sdk.integrations.logging.LoggingIntegration(
+                    level=None, event_level=None
+                )
             ],
         }
         if os.environ.get('ENVIRONMENT'):
@@ -933,6 +972,28 @@ class Process(multiprocessing.Process, state.State):
             kwargs['release'] = self.consumer_version
         sentry_sdk.init(**kwargs)
         return True
+
+    def setup_posthog(self, cfg: models.Config) -> typing.Any:
+        """Return a PostHog client if configured and posthog is installed."""
+        api_key = self.consumer_config.posthog_api_key or cfg.posthog_api_key
+        client = None
+        if posthog and api_key:
+            properties = {
+                'consumer_name': self.consumer_name,
+                'rejected_version': __version__,
+            }
+            if self.consumer_version:
+                properties['consumer_version'] = self.consumer_version
+            if os.environ.get('ENVIRONMENT'):
+                properties['environment'] = os.environ['ENVIRONMENT']
+            client = posthog.Posthog(
+                api_key,
+                host=self.consumer_config.posthog_host or cfg.posthog_host,
+                super_properties=properties,
+            )
+        # Also replaces a handler inherited from the parent process
+        log.PostHogHandler.install(client)
+        return client
 
     def setup_sighandlers(self) -> None:
         """Setup the stats and stop signal handlers."""
@@ -1144,11 +1205,11 @@ class Process(multiprocessing.Process, state.State):
 
     @property
     def stats_queue(self) -> 'multiprocessing.Queue[dict[str, typing.Any]]':
-        return self._kwargs['stats_queue']  # type: ignore[no-any-return]
+        return self._kwargs['stats_queue']
 
     @property
     def max_messages(self) -> int | None:
-        return self._kwargs.get('max_messages')  # type: ignore[no-any-return]
+        return self._kwargs.get('max_messages')
 
     @property
     def too_many_errors(self) -> bool:

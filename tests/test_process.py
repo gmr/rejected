@@ -4,19 +4,20 @@ import asyncio
 import copy
 import datetime
 import signal
+import sys
 import time
 import typing
 import unittest
 from unittest import mock
 
-from rejected import __version__, codecs, consumer, models, process
+from rejected import __version__, codecs, consumer, exceptions, models, process
 from rejected import config as config_module
 from rejected import connection as connection_mod
 
 from . import mocks, test_state
 
 # Raw config dict for building pydantic Config objects
-_CONFIG_RAW: typing.ClassVar[dict] = {
+_CONFIG_RAW: dict[str, typing.Any] = {
     'stats': {'statsd': {'enabled': False}},
     'Connections': {
         'MockConnection': {
@@ -118,6 +119,7 @@ def _make_ctx(
 
 
 class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
+    _obj: process.Process
     config: typing.ClassVar[config_module.Config] = _make_config()
 
     mock_args: typing.ClassVar[dict[str, typing.Any]] = {
@@ -788,3 +790,90 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         p.ioloop = mock.Mock()
         p.on_sigprof(signal.SIGPROF, None)
         p.ioloop.call_soon_threadsafe.assert_called_once_with(p._report_stats)
+
+
+class PostHogTests(unittest.TestCase):
+    def new_process(self, raw: dict[str, typing.Any]) -> process.Process:
+        with mock.patch('multiprocessing.Process'):
+            return process.Process(
+                group=None,
+                name='MockProcess',
+                kwargs={
+                    'config': _make_config(raw),
+                    'consumer_name': 'MockConsumer',
+                    'stats_queue': 'StatsQueue',
+                    'logging_config': {},
+                },
+            )
+
+    def test_setup_posthog_without_api_key(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        with (
+            mock.patch.object(process, 'posthog') as posthog,
+            mock.patch('rejected.log.PostHogHandler.install') as install,
+        ):
+            self.assertIsNone(obj.setup_posthog(obj.config))
+        posthog.Posthog.assert_not_called()
+        # Removes a PostHog handler inherited from the parent process
+        install.assert_called_once_with(None)
+
+    def test_setup_posthog_consumer_overrides_global(self) -> None:
+        raw = copy.deepcopy(_CONFIG_RAW)
+        raw['posthog_api_key'] = 'global'
+        raw['posthog_host'] = 'https://global'
+        raw['Consumers']['MockConsumer']['posthog_api_key'] = 'consumer'
+        obj = self.new_process(raw)
+        with (
+            mock.patch.object(process, 'posthog') as posthog,
+            mock.patch.dict('os.environ', {'ENVIRONMENT': 'test'}),
+            mock.patch('rejected.log.PostHogHandler.install') as install,
+        ):
+            client = obj.setup_posthog(obj.config)
+        self.assertIs(client, posthog.Posthog.return_value)
+        install.assert_called_once_with(client)
+        posthog.Posthog.assert_called_once_with(
+            'consumer',
+            host='https://global',
+            super_properties={
+                'consumer_name': 'MockConsumer',
+                'rejected_version': __version__,
+                'environment': 'test',
+            },
+        )
+
+    def test_send_exception_to_posthog(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        obj.posthog_client = mock.Mock()
+        ctx = _make_ctx(message=_make_message())
+        try:
+            raise ValueError('boom')
+        except ValueError:
+            exc_info = sys.exc_info()
+        obj.send_exception_to_posthog(exc_info, ctx)
+        args, kwargs = obj.posthog_client.capture_exception.call_args
+        self.assertEqual(args, (exc_info,))
+        properties = kwargs['properties']
+        self.assertEqual(properties['delivery_tag'], 1)
+        self.assertIn('time_spent', properties)
+        self.assertNotIn('body', properties)
+        self.assertNotIn('headers', properties)
+
+    def test_send_exception_to_posthog_ignores_handled(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        obj.posthog_client = mock.Mock()
+        try:
+            raise consumer.ProcessingException('handled')
+        except consumer.ProcessingException:
+            obj.send_exception_to_posthog(sys.exc_info())
+        obj.posthog_client.capture_exception.assert_not_called()
+
+    def test_setup_sentry_ignores_rejected_exceptions(self) -> None:
+        raw = copy.deepcopy(_CONFIG_RAW)
+        raw['sentry_dsn'] = 'https://key@sentry.example.com/1'
+        obj = self.new_process(raw)
+        with mock.patch.object(process.sentry_sdk, 'init') as init:
+            self.assertTrue(obj.setup_sentry(obj.config, 'MockConsumer'))
+        self.assertEqual(
+            init.call_args.kwargs['ignore_errors'],
+            [exceptions.RejectedException],
+        )

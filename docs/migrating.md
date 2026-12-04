@@ -392,6 +392,46 @@ with the updated settings — no full process restart required.
 | `rejected.data.Properties` | Fields are on `rejected.Message` |
 | `pickle` content types | Removed for security (RCE risk) |
 
+## PostHog Error Reporting (new)
+
+4.0 reports errors to PostHog without the `rejected-posthog` package.
+Install the `posthog` extra and set the project API key:
+
+```bash
+pip install rejected[posthog]
+```
+
+```yaml
+Application:
+  posthog_api_key: phc_your-project-api-key
+  # posthog_host: https://eu.i.posthog.com  # default is the US cloud
+  Consumers:
+    my_consumer:
+      # Optional: overrides the global key and host for this consumer
+      posthog_api_key: phc_other-project-api-key
+```
+
+To migrate from `rejected-posthog`:
+
+1. Remove `rejected_posthog.PostHogMixin` from the consumer bases.
+2. Remove the `rejected-posthog` dependency.
+3. Move the API key and host from the `posthog` consumer setting (or the
+   `POSTHOG_API_KEY` and `POSTHOG_HOST` environment variables) to
+   `posthog_api_key` and `posthog_host`.
+
+rejected reports unhandled consumer exceptions, with the message
+properties (not the body or headers), and exceptions that any logger logs
+at `ERROR` with exception information. It does not report
+`RejectedException` or its subclasses (`ConsumerException`,
+`MessageException`, `ProcessingException`). Sentry skips the same
+exceptions. To report
+an exception yourself, call `self.send_exception_to_posthog(sys.exc_info())`.
+
+Each event carries `consumer_name`, `consumer_version`, `rejected_version`,
+and `environment` (from the `ENVIRONMENT` environment variable). The
+`application`, `team` and `project_type` properties of `rejected-posthog`
+are not set.
+
 ## Prometheus Metrics (new)
 
 4.0 adds a built-in Prometheus metrics exporter. Enable it in the
@@ -430,3 +470,4 @@ to Prometheus.
 15. Remove `debug_only` from logging handler configs
 16. Remove any `pickle` content type usage
 17. Replace deprecated `statsd_*` method calls with `stats_*` equivalents
+18. Replace `rejected_posthog.PostHogMixin` with `posthog_api_key` in config

@@ -17,3 +17,12 @@ repos:
       - id: ruff-format
       - id: ruff
         args: [--fix]
+
+  - repo: local
+    hooks:
+      - id: ty
+        name: ty
+        entry: uv run --frozen ty check
+        language: system
+        pass_filenames: false
+        types: [python]

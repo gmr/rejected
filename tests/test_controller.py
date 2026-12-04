@@ -34,6 +34,7 @@ class ControllerInitTests(unittest.TestCase):
         self.assertFalse(ctrl._reload_requested)
         self.assertFalse(ctrl._shutdown_requested)
         self.assertFalse(ctrl._sentry_client)
+        self.assertIsNone(ctrl._posthog_client)
 
     def test_stores_args_and_config(self):
         args = _make_args()
@@ -48,7 +49,8 @@ class ControllerSignalTests(unittest.TestCase):
         self.ctrl = rejected.controller.Controller(
             _make_args(), _make_config()
         )
-        self.ctrl._mcp = mock.Mock()
+        self.mcp = mock.Mock()
+        self.ctrl._mcp = self.mcp
 
     def test_on_sigterm_sets_shutdown_requested(self):
         self.ctrl._on_sigterm(signal.SIGTERM, None)
@@ -56,11 +58,11 @@ class ControllerSignalTests(unittest.TestCase):
 
     def test_on_sigterm_requests_mcp_stop(self):
         self.ctrl._on_sigterm(signal.SIGTERM, None)
-        self.assertTrue(self.ctrl._mcp.stop_requested)
+        self.assertTrue(self.mcp.stop_requested)
 
     def test_on_sigterm_does_not_stop_processes_in_handler(self):
         self.ctrl._on_sigterm(signal.SIGTERM, None)
-        self.ctrl._mcp.stop_processes.assert_not_called()
+        self.mcp.stop_processes.assert_not_called()
 
     def test_on_sigterm_no_mcp(self):
         self.ctrl._mcp = None
@@ -73,11 +75,11 @@ class ControllerSignalTests(unittest.TestCase):
 
     def test_on_sighup_requests_mcp_stop(self):
         self.ctrl._on_sighup(signal.SIGHUP, None)
-        self.assertTrue(self.ctrl._mcp.stop_requested)
+        self.assertTrue(self.mcp.stop_requested)
 
     def test_on_sighup_does_not_stop_processes_in_handler(self):
         self.ctrl._on_sighup(signal.SIGHUP, None)
-        self.ctrl._mcp.stop_processes.assert_not_called()
+        self.mcp.stop_processes.assert_not_called()
 
     def test_on_sighup_no_mcp(self):
         self.ctrl._mcp = None
@@ -270,3 +272,45 @@ class ControllerReloadTests(unittest.TestCase):
     def test_reload_flag_cleared_each_iteration(self):
         self._run_with_reload()
         self.assertFalse(self.ctrl._reload_requested)
+
+    def test_reload_replaces_posthog_client(self):
+        mock_posthog = mock.Mock()
+        old_client, new_client = mock.Mock(), mock.Mock()
+        mock_posthog.Posthog.side_effect = [old_client, new_client]
+        root = rejected.controller.logging.getLogger()
+        handlers = root.handlers[:]
+        try:
+            with mock.patch('rejected.controller.posthog', mock_posthog):
+                self.ctrl = rejected.controller.Controller(
+                    _make_args(), _make_config(posthog_api_key='phc_a')
+                )
+                self._run_with_reload(
+                    new_cfg=_make_config(posthog_api_key='phc_b')
+                )
+            self.assertIs(self.ctrl._posthog_client, new_client)
+            old_client.shutdown.assert_called_once()
+            clients = [
+                h.client
+                for h in root.handlers
+                if isinstance(h, rejected.controller.log.PostHogHandler)
+            ]
+            self.assertEqual(clients, [new_client])
+        finally:
+            root.handlers[:] = handlers
+
+    def test_reload_without_key_disables_posthog(self):
+        mock_posthog = mock.Mock()
+        old_client = mock.Mock()
+        mock_posthog.Posthog.return_value = old_client
+        root = rejected.controller.logging.getLogger()
+        handlers = root.handlers[:]
+        try:
+            with mock.patch('rejected.controller.posthog', mock_posthog):
+                self.ctrl = rejected.controller.Controller(
+                    _make_args(), _make_config(posthog_api_key='phc_a')
+                )
+                self._run_with_reload(new_cfg=_make_config())
+            self.assertIsNone(self.ctrl._posthog_client)
+            old_client.shutdown.assert_called_once()
+        finally:
+            root.handlers[:] = handlers

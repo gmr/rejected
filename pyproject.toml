@@ -39,6 +39,7 @@ dependencies = [
 avro = ["fastavro>=1.7", "httpx>=0.27"]
 html = ["beautifulsoup4"]
 msgpack = ["u-msgpack-python"]
+posthog = ["posthog>=8,<9"]
 prometheus = ["prometheus-client>=0.20"]
 sentry = ["sentry-sdk>=2,<3"]
 
@@ -55,9 +56,9 @@ Documentation = "https://gmr.github.io/rejected"
 dev = [
   "build",
   "coverage[toml]",
-  "mypy",
   "pre-commit",
   "ruff",
+  "ty",
   "types-pika",
   "types-psutil",
   "types-PyYAML"
@@ -136,16 +137,5 @@ max-complexity = 15
 "tests/**/*.py" = ["S"]
 "utils/**/*.py" = ["S311"]
 
-[tool.mypy]
-strict = true
-warn_return_any = true
-warn_unused_configs = true
-
-[[tool.mypy.overrides]]
-module = [
-  "pika.*", "bs4", "umsgpack", "fastavro", "httpx", "yaml",
-  "prometheus_client",
-  "sentry_sdk", "sentry_sdk.integrations",
-  "sentry_sdk.integrations.logging"
-]
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["rejected", "tests"]

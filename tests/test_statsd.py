@@ -102,10 +102,10 @@ class TCPSendTestCase(TestCase):
         }
 
     def setUp(self):
+        self.socket = mock.Mock()
         with mock.patch.object(statsd.Client, '_tcp_socket') as tcp_socket:
-            tcp_socket.return_value = mock.Mock()
+            tcp_socket.return_value = self.socket
             super().setUp()
-        self.socket = self.statsd._tcp_writer
 
     def test_sendall_used(self):
         self.statsd.incr('bar', 2)

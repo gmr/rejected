@@ -9,7 +9,7 @@ Rejected is a Python RabbitMQ Consumer Framework and Controller Daemon. It manag
 ## Development
 
 ```bash
-UV_CONFIG_FILE=/dev/null uv sync --all-groups        # Install all dependencies
+UV_CONFIG_FILE=/dev/null uv sync --all-groups --all-extras  # Install all dependencies (ty needs the extras)
 UV_CONFIG_FILE=/dev/null uv run coverage run          # Run all tests with coverage
 UV_CONFIG_FILE=/dev/null uv run coverage report       # View coverage report
 UV_CONFIG_FILE=/dev/null uv run pre-commit run -a     # Run linting (ruff format + ruff check)

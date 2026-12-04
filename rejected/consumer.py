@@ -171,6 +171,7 @@ class _Consumer:
             msg.correlation_id = cid
         self._correlation_id = cid
         log.correlation_id.set(cid)
+        log.processing_context.set(ctx)
 
         if msg.type:
             self.set_sentry_context('type', msg.type)
@@ -193,12 +194,11 @@ class _Consumer:
                 return models.Result.MESSAGE_EXCEPTION
 
         # Check error retry limit
-        if self._error_max_retry and _PROCESSING_EXCEPTIONS in (
-            msg.headers or {}
-        ):
-            raw_count = msg.headers[_PROCESSING_EXCEPTIONS]
+        headers = msg.headers or {}
+        if self._error_max_retry and _PROCESSING_EXCEPTIONS in headers:
+            raw_count = headers[_PROCESSING_EXCEPTIONS]
             try:
-                count = int(raw_count)  # type: ignore[arg-type]
+                count = int(raw_count)  # ty: ignore[invalid-argument-type]
             except (ValueError, TypeError):
                 # Unparseable counts are treated as 0 so the message keeps
                 # flowing rather than looping forever on a ValueError.
@@ -370,6 +370,9 @@ class _Consumer:
     def send_exception_to_sentry(self, exc_info: typing.Any) -> None:
         self._process.send_exception_to_sentry(exc_info)
 
+    def send_exception_to_posthog(self, exc_info: typing.Any) -> None:
+        self._process.send_exception_to_posthog(exc_info)
+
     def set_sentry_context(self, tag: str, value: str) -> None:
         if sentry_sdk and self._process and self._process.sentry_client:
             sentry_sdk.set_tag(tag, value)
@@ -453,6 +456,10 @@ class _Consumer:
     def _log_exception(
         self, ctx: models.ProcessingContext, msg_format: str, *args: typing.Any
     ) -> None:
+        if self._process:
+            # Report to PostHog before logging: the PostHog log handler then
+            # skips the exception, so the event keeps the message properties.
+            self._process.send_exception_to_posthog(sys.exc_info(), ctx)
         self.logger.exception(msg_format, *args, exc_info=True)
         if self._process:
             self._process.send_exception_to_sentry(sys.exc_info(), ctx)
@@ -542,7 +549,7 @@ class _Consumer:
         msg_headers = ctx.message.headers or {}
         raw_prev = msg_headers.get(_PROCESSING_EXCEPTIONS, 0)
         try:
-            prev = int(raw_prev)  # type: ignore[arg-type]
+            prev = int(raw_prev)  # ty: ignore[invalid-argument-type]
         except (ValueError, TypeError):
             prev = 0
         headers[_PROCESSING_EXCEPTIONS] = prev + 1

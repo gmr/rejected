@@ -352,20 +352,36 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         mocks.CHANNEL.basic_ack.assert_called_once()
         mock_conn.shutdown.assert_not_called()
 
-    def test_ack_message_when_disconnected(self) -> None:
-        p = self.mock_setup()
-        mock_conn = mock.Mock(spec=connection_mod.Connection)
-        mock_conn.is_running = False
-        p.connections[mock_conn] = mock_conn
+    def test_ack_message_when_channel_closed(self) -> None:
+        """An ack on a closed channel is skipped, and a connection that
+        is reconnecting is not shut down.
 
-        mocks.CHANNEL.basic_ack = mock.Mock()
-        ctx = _make_ctx(conn=mock_conn)
+        """
+        p = self.mock_setup()
+        channel = mock.Mock(is_open=False)
+        ctx = _make_ctx(channel=channel)
 
         p.ack_message(ctx)
 
-        mocks.CHANNEL.basic_ack.assert_not_called()
-        mock_conn.shutdown.assert_called_once()
+        channel.basic_ack.assert_not_called()
+        ctx.connection.shutdown.assert_not_called()
         self.assertTrue(ctx.measurement.tags.get(p.CLOSED_ON_COMPLETE))
+
+    def test_ack_after_reconnect_returns_to_idle(self) -> None:
+        """A message that finishes after a reconnect does not raise and
+        the process goes back to Idle.
+
+        """
+        p = self.mock_setup()
+        p.state = p.STATE_PROCESSING
+        channel = mock.Mock(is_open=False)
+        ctx = _make_ctx(channel=channel)
+        ctx.result = models.Result.MESSAGE_ACK
+
+        p.on_processed(ctx)
+
+        channel.basic_ack.assert_not_called()
+        self.assertEqual(p.state, p.STATE_IDLE)
 
     def test_reject_message_when_connected(self) -> None:
         p = self.mock_setup()
@@ -382,19 +398,31 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self.assertTrue(ctx.measurement.tags.get(p.NACKED))
         self.assertTrue(ctx.measurement.tags.get(p.REQUEUED))
 
-    def test_reject_message_when_disconnected(self) -> None:
+    def test_reject_message_when_channel_closed(self) -> None:
         p = self.mock_setup()
-        mock_conn = mock.Mock(spec=connection_mod.Connection)
-        mock_conn.is_running = False
-        p.connections[mock_conn] = mock_conn
-
-        mocks.CHANNEL.basic_nack = mock.Mock()
-        ctx = _make_ctx(conn=mock_conn)
+        channel = mock.Mock(is_open=False)
+        ctx = _make_ctx(channel=channel)
 
         p.reject(ctx, requeue=True)
 
-        mocks.CHANNEL.basic_nack.assert_not_called()
-        mock_conn.shutdown.assert_called_once()
+        channel.basic_nack.assert_not_called()
+        ctx.connection.shutdown.assert_not_called()
+
+    async def test_invoke_consumer_when_stopped_drops(self) -> None:
+        """A message scheduled before the process stopped is not given
+        to the consumer, and shutdown does not run again.
+
+        """
+        p = self.mock_setup()
+        p.state = p.STATE_STOPPED
+        ctx = _make_ctx(channel=mock.Mock(is_open=True))
+
+        with mock.patch.object(p, 'stop_consumer') as stop_consumer:
+            await p.invoke_consumer(ctx)
+
+        p.consumer.execute.assert_not_called()
+        stop_consumer.assert_not_called()
+        self.assertEqual(p.state, p.STATE_STOPPED)
 
     async def test_decode_error_pops_in_flight(self) -> None:
         """#70 a decode failure must not leak the in-flight entry."""
@@ -440,6 +468,48 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self.assertEqual(len(p._in_flight), 2)
         release.set()
         await asyncio.gather(t1, t2)
+        self.assertEqual(len(p._in_flight), 0)
+
+    async def test_in_flight_keyed_by_channel(self) -> None:
+        """Same tag on a replacement channel does not collide."""
+        p = self.mock_setup()
+        p.state = p.STATE_IDLE
+        release_old = asyncio.Event()
+        release_new = asyncio.Event()
+        old_channel, new_channel = mock.Mock(), mock.Mock()
+
+        async def execute(ctx: models.ProcessingContext) -> None:
+            if ctx.channel is old_channel:
+                await release_old.wait()
+            else:
+                await release_new.wait()
+            ctx.result = models.Result.MESSAGE_ACK
+
+        p.consumer.execute = execute
+        p.codec = None
+
+        conn = mock.Mock(spec=connection_mod.Connection)
+        conn.name, conn.is_running = 'a', True
+        ctx_old = _make_ctx(
+            conn=conn,
+            channel=old_channel,
+            message=_make_message(delivery_tag=1),
+        )
+        ctx_new = _make_ctx(
+            conn=conn,
+            channel=new_channel,
+            message=_make_message(delivery_tag=1),
+        )
+
+        t1 = asyncio.ensure_future(p.invoke_consumer(ctx_old))
+        t2 = asyncio.ensure_future(p.invoke_consumer(ctx_new))
+        await asyncio.sleep(0)
+        self.assertEqual(len(p._in_flight), 2)
+        release_old.set()
+        await t1
+        self.assertEqual(len(p._in_flight), 1)
+        release_new.set()
+        await t2
         self.assertEqual(len(p._in_flight), 0)
 
     def test_stop_while_processing_defers_shutdown(self) -> None:
@@ -491,6 +561,33 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         p.connections['c'] = conn
         p.state = p.STATE_PROCESSING
         p.on_connection_failure('c')
+        conn.connect.assert_called_once()
+
+    def test_on_connection_failure_while_idle_shuts_down(self) -> None:
+        """A failed connection while idle, with another connection still
+        open, shuts the process down instead of leaving a zombie.
+
+        """
+        p = self.mock_setup()
+        failed = mock.Mock(spec=connection_mod.Connection, is_closed=True)
+        other = mock.Mock(spec=connection_mod.Connection, is_closed=False)
+        p.connections = {'a': failed, 'b': other}
+        p.state = p.STATE_IDLE
+        with mock.patch.object(p, 'shutdown_connections') as sc:
+            p.on_connection_failure('a')
+        sc.assert_called_once()
+        failed.connect.assert_not_called()
+
+    def test_on_connection_closed_while_connecting_reconnects(self) -> None:
+        """A connection closed during startup reconnects, so startup does
+        not wait for it forever.
+
+        """
+        p = self.mock_setup()
+        conn = mock.Mock(spec=connection_mod.Connection)
+        p.connections = {'c': conn}
+        p.state = p.STATE_CONNECTING
+        p.on_connection_closed('c')
         conn.connect.assert_called_once()
 
     def test_on_connection_ready_reconnect_consumes(self) -> None:

@@ -118,8 +118,12 @@ class Process(multiprocessing.Process, state.State):
         self.statsd: statsd.Client | None = None
 
         # Concurrent message tracking, keyed by (connection_name,
-        # delivery_tag) so tags from different connections do not collide.
-        self._in_flight: dict[tuple[str, int], models.ProcessingContext] = {}
+        # id(channel), delivery_tag). Delivery tags are scoped to a channel,
+        # so tags from different connections or from a replacement channel
+        # after a reconnect do not collide.
+        self._in_flight: dict[
+            tuple[str, int, int], models.ProcessingContext
+        ] = {}
         self._tasks: set[asyncio.Task[typing.Any]] = set()
 
         # Cumulative counts for stats reporting
@@ -146,10 +150,12 @@ class Process(multiprocessing.Process, state.State):
             ctx.measurement.set_tag(self.ACKED, True)
             return
 
-        if not ctx.connection.is_running:
-            LOGGER.warning('Can not ack message, disconnected from RabbitMQ')
+        # The delivery tag is only valid on the channel that delivered the
+        # message. After a reconnect that channel is closed, and the broker
+        # redelivers the message.
+        if not ctx.channel.is_open:
+            LOGGER.warning('Can not ack message, delivery channel is closed')
             ctx.measurement.set_tag(self.CLOSED_ON_COMPLETE, True)
-            ctx.connection.shutdown()
             return
 
         LOGGER.debug('Acking %s', ctx.message.delivery_tag)
@@ -278,7 +284,11 @@ class Process(multiprocessing.Process, state.State):
         :param ctx: The processing context for the message
 
         """
-        if self.is_shutting_down or self.is_waiting_to_shutdown:
+        if (
+            self.is_shutting_down
+            or self.is_waiting_to_shutdown
+            or self.is_stopped
+        ):
             LOGGER.info('Dropping message due to shutdown')
             if not self.no_ack:
                 self.reject(ctx, True)
@@ -288,6 +298,7 @@ class Process(multiprocessing.Process, state.State):
 
         tag = (
             ctx.connection.name,
+            id(ctx.channel),
             ctx.message.delivery_tag
             if ctx.message.delivery_tag is not None
             else id(ctx.message),
@@ -357,7 +368,9 @@ class Process(multiprocessing.Process, state.State):
         ]
 
     def on_connection_closed(self, name: str) -> None:
-        if self.is_running:
+        # While connecting, on_connection_ready waits for every connection
+        # to be idle, so a closed connection must reconnect or startup hangs.
+        if self.is_running or self.is_connecting:
             LOGGER.warning('Connection %s was closed, reconnecting', name)
             self.connections[name].connection = self.connections[
                 name
@@ -396,6 +409,10 @@ class Process(multiprocessing.Process, state.State):
             or self.is_waiting_to_shutdown
         ) and ready:
             self.on_ready_to_stop()
+        elif self.is_connecting or self.is_idle:
+            # Other connections are still open. Do not keep running with a
+            # dead connection: shut down so the MCP starts a new process.
+            self.shutdown_connections()
 
     def on_connection_ready(self, name: str) -> None:
         LOGGER.debug('Connection %s indicated it is ready', name)
@@ -607,6 +624,9 @@ class Process(multiprocessing.Process, state.State):
 
     def on_ready_to_stop(self) -> None:
         """Invoked when the consumer is ready to stop."""
+        if self.is_stopped:
+            LOGGER.debug('Ready to stop called, but already stopped')
+            return
         LOGGER.debug('Ready to stop')
 
         # Set the state to shutting down if it wasn't set as that during loop
@@ -695,10 +715,9 @@ class Process(multiprocessing.Process, state.State):
             ctx.measurement.set_tag(self.REQUEUED, requeue)
             return
 
-        if not ctx.connection.is_running:
-            LOGGER.warning('Can not nack message, disconnected from RabbitMQ')
+        if not ctx.channel.is_open:
+            LOGGER.warning('Can not nack message, delivery channel is closed')
             ctx.measurement.set_tag(self.CLOSED_ON_COMPLETE, True)
-            ctx.connection.shutdown()
             return
 
         LOGGER.warning(

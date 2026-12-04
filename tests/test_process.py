@@ -470,6 +470,48 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         await asyncio.gather(t1, t2)
         self.assertEqual(len(p._in_flight), 0)
 
+    async def test_in_flight_keyed_by_channel(self) -> None:
+        """Same tag on a replacement channel does not collide."""
+        p = self.mock_setup()
+        p.state = p.STATE_IDLE
+        release_old = asyncio.Event()
+        release_new = asyncio.Event()
+        old_channel, new_channel = mock.Mock(), mock.Mock()
+
+        async def execute(ctx: models.ProcessingContext) -> None:
+            if ctx.channel is old_channel:
+                await release_old.wait()
+            else:
+                await release_new.wait()
+            ctx.result = models.Result.MESSAGE_ACK
+
+        p.consumer.execute = execute
+        p.codec = None
+
+        conn = mock.Mock(spec=connection_mod.Connection)
+        conn.name, conn.is_running = 'a', True
+        ctx_old = _make_ctx(
+            conn=conn,
+            channel=old_channel,
+            message=_make_message(delivery_tag=1),
+        )
+        ctx_new = _make_ctx(
+            conn=conn,
+            channel=new_channel,
+            message=_make_message(delivery_tag=1),
+        )
+
+        t1 = asyncio.ensure_future(p.invoke_consumer(ctx_old))
+        t2 = asyncio.ensure_future(p.invoke_consumer(ctx_new))
+        await asyncio.sleep(0)
+        self.assertEqual(len(p._in_flight), 2)
+        release_old.set()
+        await t1
+        self.assertEqual(len(p._in_flight), 1)
+        release_new.set()
+        await t2
+        self.assertEqual(len(p._in_flight), 0)
+
     def test_stop_while_processing_defers_shutdown(self) -> None:
         """#71 stop() while processing sets STOP_REQUESTED and waits."""
         p = self.mock_setup()

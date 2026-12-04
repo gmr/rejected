@@ -118,8 +118,12 @@ class Process(multiprocessing.Process, state.State):
         self.statsd: statsd.Client | None = None
 
         # Concurrent message tracking, keyed by (connection_name,
-        # delivery_tag) so tags from different connections do not collide.
-        self._in_flight: dict[tuple[str, int], models.ProcessingContext] = {}
+        # id(channel), delivery_tag). Delivery tags are scoped to a channel,
+        # so tags from different connections or from a replacement channel
+        # after a reconnect do not collide.
+        self._in_flight: dict[
+            tuple[str, int, int], models.ProcessingContext
+        ] = {}
         self._tasks: set[asyncio.Task[typing.Any]] = set()
 
         # Cumulative counts for stats reporting
@@ -294,6 +298,7 @@ class Process(multiprocessing.Process, state.State):
 
         tag = (
             ctx.connection.name,
+            id(ctx.channel),
             ctx.message.delivery_tag
             if ctx.message.delivery_tag is not None
             else id(ctx.message),

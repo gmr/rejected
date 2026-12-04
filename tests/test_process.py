@@ -7,6 +7,7 @@ except ImportError:
     import mock
 
 from helper import config as helper_config
+from pika import exceptions
 from rejected import __version__, consumer, data, process
 from tornado import concurrent, gen, locks, testing
 
@@ -267,7 +268,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
                          self._obj.STATES[self._obj.STATE_PROCESSING])
 
     @testing.gen_test
-    def test_invoke_consumer_when_amqp_conn_is_connected(self):
+    def test_invoke_consumer_when_channel_is_open(self):
         mock_process = self.mock_setup()
         mock_process.counters[mock_process.CLOSED_ON_COMPLETE] = 5
 
@@ -283,6 +284,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process.connections[mock_conn] = mock_conn
         mock_conn.is_running = True
 
+        mocks.CHANNEL.is_open = True
         mocks.CHANNEL.basic_nack = mock.Mock()
         message = data.Message(mock_conn, mocks.CHANNEL, mocks.METHOD,
                                mocks.PROPERTIES, mocks.BODY, False)
@@ -295,7 +297,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
             mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 5)
 
     @testing.gen_test
-    def test_invoke_consumer_when_amqp_conn_is_not_connected(self):
+    def test_invoke_consumer_when_channel_is_closed(self):
         mock_process = self.mock_setup()
         mock_process.counters[mock_process.CLOSED_ON_COMPLETE] = 5
 
@@ -309,20 +311,21 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         # configure mock conn
         mock_conn = mock.Mock(spec=process.Connection)
         mock_process.connections[mock_conn] = mock_conn
-        mock_conn.is_running = False
+        mock_conn.is_running = True
 
-        mocks.CHANNEL.basic_ack = mock.Mock()
+        mocks.CHANNEL.is_open = False
+        mocks.CHANNEL.basic_nack = mock.Mock()
         message = data.Message(mock_conn, mocks.CHANNEL, mocks.METHOD,
                                mocks.PROPERTIES, mocks.BODY, False)
 
         yield mock_process.invoke_consumer(message)
 
-        self.assertEqual(mock_conn.shutdown.call_count, 1)
-        self.assertEqual(mocks.CHANNEL.basic_ack.call_count, 0)
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
+        self.assertEqual(mocks.CHANNEL.basic_nack.call_count, 0)
         self.assertEqual(
             mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 6)
 
-    def test_ack_message_when_amqp_conn_is_connected(self):
+    def test_ack_message_when_channel_is_open(self):
         mock_process = self.mock_setup()
         mock_process.counters[mock_process.CLOSED_ON_COMPLETE] = 5
 
@@ -331,6 +334,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process.connections[mock_conn] = mock_conn
         mock_conn.is_running = True
 
+        mocks.CHANNEL.is_open = True
         mocks.CHANNEL.basic_ack = mock.Mock()
         message = data.Message(mock_conn, mocks.CHANNEL, mocks.METHOD,
                                mocks.PROPERTIES, mocks.BODY, False)
@@ -342,25 +346,47 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         self.assertEqual(
             mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 5)
 
-    def test_ack_message_when_amqp_conn_is_not_connected(self):
+    def test_ack_message_when_channel_is_closed(self):
         mock_process = self.mock_setup()
         mock_process.counters[mock_process.CLOSED_ON_COMPLETE] = 5
 
         # configure mock conn
         mock_conn = mock.Mock(spec=process.Connection)
         mock_process.connections[mock_conn] = mock_conn
-        mock_conn.is_running = False
+        mock_conn.is_running = True
 
+        mocks.CHANNEL.is_open = False
         mocks.CHANNEL.basic_ack = mock.Mock()
         message = data.Message(mock_conn, mocks.CHANNEL, mocks.METHOD,
                                mocks.PROPERTIES, mocks.BODY, False)
 
         mock_process.ack_message(message)
 
-        self.assertEqual(mock_conn.shutdown.call_count, 1)
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
         self.assertEqual(mocks.CHANNEL.basic_ack.call_count, 0)
         self.assertEqual(
             mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 6)
+
+    def test_reject_after_reset_state_nacks_without_measurement(self):
+        mock_process = self.mock_setup()
+        mock_process.measurement = None
+        mock_conn = mock.Mock(spec=process.Connection)
+        mock_process.connections[mock_conn] = mock_conn
+        mock_conn.is_running = False
+
+        mocks.CHANNEL.is_open = True
+        mocks.CHANNEL.basic_nack = mock.Mock()
+        message = data.Message(mock_conn, mocks.CHANNEL, mocks.METHOD,
+                               mocks.PROPERTIES, mocks.BODY, False)
+
+        mock_process.reject(message, True)
+
+        self.assertEqual(mocks.CHANNEL.basic_nack.call_count, 1)
+        self.assertEqual(mocks.CHANNEL.basic_nack.call_args,
+                         mock.call(delivery_tag=mocks.METHOD.delivery_tag,
+                                   requeue=True))
+        self.assertEqual(
+            mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 0)
 
     def test_stop_consumer_returns_shutdown_result(self):
         self._obj.consumer = mock.Mock()
@@ -478,6 +504,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process = self.mock_setup()
         mock_process.consumer_lock = locks.Lock()
         mock_conn = mock.Mock(spec=process.Connection)
+        mock_conn.channel = mock.Mock()
         mock_conn.is_running = True
         mock_conn.is_closed = False
         mock_process.connections['MockConnection'] = mock_conn
@@ -491,8 +518,11 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         :rtype: rejected.data.Message
 
         """
-        return data.Message('MockConnection', channel or mock.Mock(),
-                            mocks.METHOD, mocks.PROPERTIES, mocks.BODY, False)
+        if channel is None:
+            channel = mock.Mock()
+            channel.is_open = True
+        return data.Message('MockConnection', channel, mocks.METHOD,
+                            mocks.PROPERTIES, mocks.BODY, False)
 
     def test_stop_while_processing_leaves_connections_open(self):
         mock_process, mock_conn = self.stop_setup(
@@ -523,6 +553,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         """
         mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
         channel = mock.Mock()
+        channel.is_open = True
         events = []
 
         @gen.coroutine
@@ -547,12 +578,36 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process, mock_conn = self.stop_setup(
             process.Process.STATE_SHUTTING_DOWN)
         mock_conn.is_running = False
+        mock_conn.is_connecting = False
+        mock_process.measurement = None
+        message = self.new_message()
         with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
-            yield mock_process.invoke_consumer(self.new_message())
+            yield mock_process.invoke_consumer(message)
             self.assertEqual(ready.call_count, 0)
             mock_conn.is_closed = True
             mock_process.on_connection_closed('MockConnection')
             self.assertEqual(ready.call_count, 1)
+        # The connection is shutting down but the channel is still open, so
+        # the message is nacked rather than being counted as closed
+        self.assertEqual(message.channel.basic_nack.call_count, 1)
+        self.assertEqual(
+            mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 0)
+
+    @testing.gen_test
+    def test_pending_message_during_shutdown_with_closed_channel(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_SHUTTING_DOWN)
+        mock_conn.is_running = False
+        mock_conn.is_connecting = False
+        mock_process.measurement = None
+        channel = mock.Mock()
+        channel.is_open = False
+        message = self.new_message(channel)
+        with mock.patch.object(mock_process, 'on_ready_to_stop'):
+            yield mock_process.invoke_consumer(message)
+        self.assertEqual(channel.basic_nack.call_count, 0)
+        self.assertEqual(
+            mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 1)
 
     @testing.gen_test
     def test_pending_message_during_shutdown_with_closed_connections(self):
@@ -563,3 +618,120 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
             yield mock_process.invoke_consumer(self.new_message())
             self.assertEqual(ready.call_count, 1)
+
+    def test_shutdown_connections_includes_connecting_connection(self):
+        """A connection that is reopening its channel is connecting rather
+        than running, and must be shut down too or the process never sees
+        every connection close.
+
+        """
+        mock_process, running = self.stop_setup(process.Process.STATE_IDLE)
+        connecting = mock.Mock(spec=process.Connection)
+        connecting.is_running = False
+        connecting.is_connecting = True
+        connecting.is_closed = False
+        closed = mock.Mock(spec=process.Connection)
+        closed.is_running = False
+        closed.is_connecting = False
+        closed.is_closed = True
+        mock_process.connections['Connecting'] = connecting
+        mock_process.connections['Closed'] = closed
+        mock_process.shutdown_connections()
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(running.shutdown.call_count, 1)
+        self.assertEqual(connecting.shutdown.call_count, 1)
+        self.assertEqual(closed.shutdown.call_count, 0)
+
+    def test_on_connection_ready_while_shutting_down_closes_connection(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_SHUTTING_DOWN)
+        mock_conn.is_idle = True
+        mock_process.on_connection_ready('MockConnection')
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
+        self.assertEqual(mock_conn.consume.call_count, 0)
+        self.assertTrue(mock_process.is_shutting_down)
+
+    def test_on_connection_ready_while_stop_requested_does_not_consume(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_STOP_REQUESTED)
+        mock_conn.is_idle = True
+        mock_process.on_connection_ready('MockConnection')
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
+        self.assertEqual(mock_conn.consume.call_count, 0)
+        self.assertTrue(mock_process.is_waiting_to_shutdown)
+
+    def test_on_connection_ready_while_idle_consumes(self):
+        mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
+        mock_conn.is_idle = True
+        mock_conn.should_consume = True
+        mock_process.on_connection_ready('MockConnection')
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
+        self.assertEqual(mock_conn.consume.call_count, 1)
+
+
+class TestConnection(testing.AsyncTestCase):
+
+    def setUp(self):
+        super(TestConnection, self).setUp()
+        patcher = mock.patch(
+            'rejected.process.tornado_connection.TornadoConnection')
+        self.tornado_connection = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.callbacks = mock.Mock()
+        self._obj = process.Connection(
+            'MockConnection',
+            TestProcess.config['Connections']['MockConnection'],
+            'MockConsumer', True, False, self.io_loop, self.callbacks)
+
+    def test_connection_starts_connecting_without_channel(self):
+        self.assertTrue(self._obj.is_connecting)
+        self.assertIsNone(self._obj.channel)
+
+    def test_shutdown_while_connecting_closes_connection(self):
+        self._obj.shutdown()
+        self.assertTrue(self._obj.is_shutting_down)
+        self.assertEqual(
+            self.tornado_connection.return_value.close.call_count, 1)
+
+    def test_shutdown_while_connecting_tolerates_closing_connection(self):
+        self.tornado_connection.return_value.close.side_effect = \
+            exceptions.ConnectionWrongStateError('closing')
+        self._obj.shutdown()
+        self.assertTrue(self._obj.is_shutting_down)
+
+    def test_shutdown_while_reopening_channel_closes_connection(self):
+        """After the broker closes the channel, the channel attribute is
+        gone and the connection is connecting again.
+
+        """
+        self._obj.set_state(self._obj.STATE_ACTIVE)
+        self._obj.channel = mock.Mock()
+        self._obj.on_channel_closed(
+            self._obj.channel, exceptions.ChannelClosedByBroker(406, 'gone'))
+        self.assertTrue(self._obj.is_connecting)
+        self.assertFalse(hasattr(self._obj, 'channel'))
+        self._obj.shutdown()
+        self.assertTrue(self._obj.is_shutting_down)
+        self.assertEqual(
+            self.tornado_connection.return_value.close.call_count, 1)
+
+    def test_closed_while_shutting_down_reports_closed(self):
+        self._obj.shutdown()
+        self._obj.on_closed(self.tornado_connection.return_value, 'bye')
+        self.assertTrue(self._obj.is_closed)
+        self.assertEqual(self.callbacks.on_closed.call_count, 1)
+
+    def test_open_error_while_shutting_down_reports_failure(self):
+        self._obj.shutdown()
+        self._obj.on_open_error(self.tornado_connection.return_value, 'bye')
+        self.assertTrue(self._obj.is_closed)
+        self.assertEqual(self.callbacks.on_connection_failure.call_count, 1)
+
+    def test_shutdown_while_idle_closes_channel(self):
+        self._obj.set_state(self._obj.STATE_IDLE)
+        self._obj.channel = mock.Mock()
+        self._obj.shutdown()
+        self.assertTrue(self._obj.is_shutting_down)
+        self.assertEqual(self._obj.channel.close.call_count, 1)
+        self.assertEqual(
+            self.tornado_connection.return_value.close.call_count, 0)

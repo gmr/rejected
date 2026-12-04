@@ -1,5 +1,6 @@
 """Tests for the MCP"""
 import multiprocessing
+import time
 
 try:
     from unittest import mock
@@ -35,20 +36,44 @@ class TestMCP(test_state.TestState):
         self.assertEqual(self._obj.shutdown_timeout,
                          mcp.MasterControlProgram.SHUTDOWN_TIMEOUT)
 
-    @mock.patch.object(multiprocessing, 'Queue')
-    def test_shutdown_timeout_from_config(self, _mock_queue_unused):
+    def new_mcp(self, shutdown_timeout):
+        """Create a MasterControlProgram with the given ``shutdown_timeout``
+        in its configuration.
+
+        :param shutdown_timeout: the configured value
+        :rtype: rejected.mcp.MasterControlProgram
+
+        """
         cfg = config.Config()
         cfg.application.update(self.CONFIG)
-        cfg.application['shutdown_timeout'] = 30
-        obj = mcp.MasterControlProgram(cfg)
-        self.assertEqual(obj.shutdown_timeout, 30.0)
+        cfg.application['shutdown_timeout'] = shutdown_timeout
+        with mock.patch.object(multiprocessing, 'Queue'):
+            return mcp.MasterControlProgram(cfg)
+
+    def test_shutdown_timeout_from_config(self):
+        self.assertEqual(self.new_mcp(30).shutdown_timeout, 30.0)
+
+    def test_shutdown_timeout_from_config_string(self):
+        self.assertEqual(self.new_mcp('2.5').shutdown_timeout, 2.5)
+
+    def test_shutdown_timeout_invalid_values_use_default(self):
+        default = mcp.MasterControlProgram.SHUTDOWN_TIMEOUT
+        for value in ['5s', None, 0, -1, float('nan'), float('inf'), [5]]:
+            with mock.patch('rejected.mcp.LOGGER') as logger:
+                self.assertEqual(self.new_mcp(value).shutdown_timeout,
+                                 default, 'for %r' % (value,))
+            self.assertEqual(logger.error.call_count, 1, 'for %r' % (value,))
 
     def stop_processes_setup(self, active_processes, now=None):
         """Patch the OS level calls that ``stop_processes`` makes.
 
+        Only the ``time`` module as seen by ``rejected.mcp`` is replaced so
+        that other modules, such as ``rejected.state`` and ``logging``,
+        keep using the real clock.
+
         :param list active_processes: the successive return values of
             ``active_processes``
-        :param callable now: optional replacement for ``time.time``
+        :param callable now: optional replacement for the monotonic clock
         :returns: the mocks standing in for ``time.sleep`` and
             ``kill_processes``
 
@@ -65,14 +90,11 @@ class TestMCP(test_state.TestState):
         kill = mock.patch.object(self._obj, 'kill_processes')
         kill_processes = kill.start()
         self.addCleanup(kill.stop)
-        sleep = mock.patch('rejected.mcp.time.sleep')
-        time_sleep = sleep.start()
-        self.addCleanup(sleep.stop)
-        if now is not None:
-            clock = mock.patch('rejected.mcp.time.time', side_effect=now)
-            clock.start()
-            self.addCleanup(clock.stop)
-        return time_sleep, kill_processes
+        clock = mock.patch('rejected.mcp.time')
+        mock_time = clock.start()
+        self.addCleanup(clock.stop)
+        mock_time.monotonic.side_effect = now or time.monotonic
+        return mock_time.sleep, kill_processes
 
     def test_stop_processes_without_active_processes(self):
         sleep, kill_processes = self.stop_processes_setup([[], []])
@@ -103,7 +125,9 @@ class TestMCP(test_state.TestState):
         sleep, kill_processes = self.stop_processes_setup(
             [[proc], [proc], [proc], [proc], [proc]], now)
         self._obj.stop_processes()
-        # deadline is 101.4; remaining is 0.6 then 0.2 before it expires
+        # The clock reads 100.4 when the deadline is set, so the deadline is
+        # 101.4. The remaining time is then 0.6 at 100.8 and 0.2 at 101.2,
+        # and the deadline has passed at 101.6.
         self.assertEqual(sleep.call_count, 2)
         self.assertEqual(sleep.call_args_list[0], mock.call(0.5))
         self.assertAlmostEqual(sleep.call_args_list[1][0][0], 0.2)

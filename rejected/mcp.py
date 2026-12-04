@@ -95,10 +95,31 @@ class MasterControlProgram(state.State):
 
         # How long to wait for consumer processes to finish any in-flight
         # message and exit on their own before they are forcibly killed
-        self.shutdown_timeout = float(
+        self.shutdown_timeout = self.validate_shutdown_timeout(
             config.application.get('shutdown_timeout', self.SHUTDOWN_TIMEOUT))
         LOGGER.debug('Set process shutdown timeout to %.2f',
                      self.shutdown_timeout)
+
+    @classmethod
+    def validate_shutdown_timeout(cls, value):
+        """Return the configured shutdown timeout as a positive float,
+        falling back to the default if the value is not a finite number
+        greater than zero.
+
+        :param value: the configured ``shutdown_timeout``
+        :rtype: float
+
+        """
+        try:
+            timeout = float(value)
+        except (TypeError, ValueError):
+            timeout = None
+        if timeout is None or not 0 < timeout < float('inf'):
+            LOGGER.error('Invalid shutdown_timeout %r, must be a positive '
+                         'number of seconds. Using the default of %.1f',
+                         value, cls.SHUTDOWN_TIMEOUT)
+            return cls.SHUTDOWN_TIMEOUT
+        return timeout
 
     def active_processes(self, use_cache=True):
         """Return a list of all active processes, pruning dead ones
@@ -676,14 +697,17 @@ class MasterControlProgram(state.State):
                 except OSError:
                     pass
 
-        # Wait for them to finish up to shutdown_timeout seconds
-        deadline = time.time() + self.shutdown_timeout
+        # Wait for them to finish up to shutdown_timeout seconds, using a
+        # clock that is not affected by system clock adjustments when the
+        # interpreter provides one (time.monotonic is not in Python 2.7)
+        monotonic = getattr(time, 'monotonic', time.time)
+        deadline = monotonic() + self.shutdown_timeout
         while True:
             processes = len(self.active_processes(False))
             if not processes:
                 break
 
-            remaining = deadline - time.time()
+            remaining = deadline - monotonic()
             if remaining <= 0:
                 break
 

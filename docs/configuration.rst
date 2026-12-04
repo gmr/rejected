@@ -25,12 +25,12 @@ The application section of the configuration is broken down into multiple top-le
 | shutdown_timeout | How long to wait in seconds for consumer processes to finish processing an in-flight    |
 |                  | message and exit before they are forcibly killed on shutdown. Default: 5 (int/float)    |
 +------------------+-----------------------------------------------------------------------------------------+
-| `stats`_      | Enable and configure statsd metric submission (obj)                                     |
-+---------------+-----------------------------------------------------------------------------------------+
-| `Connections`_| A subsection with RabbitMQ connection information for consumers (obj)                   |
-+---------------+-----------------------------------------------------------------------------------------+
-| `Consumers`_  | Where each consumer type is configured (obj)                                            |
-+---------------+-----------------------------------------------------------------------------------------+
+| `stats`_         | Enable and configure statsd metric submission (obj)                                     |
++------------------+-----------------------------------------------------------------------------------------+
+| `Connections`_   | A subsection with RabbitMQ connection information for consumers (obj)                   |
++------------------+-----------------------------------------------------------------------------------------+
+| `Consumers`_     | Where each consumer type is configured (obj)                                            |
++------------------+-----------------------------------------------------------------------------------------+
 
 stats
 ^^^^^

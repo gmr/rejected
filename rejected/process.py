@@ -99,9 +99,22 @@ class Connection(state.State):
             LOGGER.debug('Connection %s is already shutting down', self.name)
             return
 
+        connecting = self.is_connecting
         self.set_state(self.STATE_SHUTTING_DOWN)
         LOGGER.debug('Connection %s is shutting down', self.name)
-        if self.is_active:
+        if connecting:
+            # The connection is still opening or is reopening its channel,
+            # so there is no channel to close. Close the connection itself;
+            # pika invokes on_open_error if it never finished opening and
+            # on_closed otherwise, both of which report back to the process.
+            LOGGER.debug('Connection %s is closing while connecting',
+                         self.name)
+            try:
+                self.connection.close()
+            except exceptions.ConnectionWrongStateError as error:
+                LOGGER.debug('Connection %s is already closing: %s',
+                             self.name, error)
+        elif self.is_active:
             LOGGER.debug('Connection %s is sending a Basic.Cancel to RabbitMQ',
                          self.name)
             self.channel.basic_cancel(self.on_consumer_cancelled,
@@ -434,16 +447,17 @@ class Process(multiprocessing.Process, state.State):
         :type message: rejected.data.Message
 
         """
-        if not self.connections[message.connection].is_running:
-            LOGGER.warning('Can not ack message, disconnected from RabbitMQ')
+        if not message.channel.is_open:
+            LOGGER.warning('Can not ack message %s, the channel it was '
+                           'delivered on is closed', message.delivery_tag)
             self.counters[self.CLOSED_ON_COMPLETE] += 1
-            self.connections[message.connection].shutdown()
             return
 
         LOGGER.debug('Acking %s', message.delivery_tag)
         message.channel.basic_ack(delivery_tag=message.delivery_tag)
         self.counters[self.ACKED] += 1
-        self.measurement.set_tag(self.ACKED, True)
+        if self.measurement is not None:
+            self.measurement.set_tag(self.ACKED, True)
 
     def calc_velocity(self, values):
         """Return the message consuming velocity for the process.
@@ -637,6 +651,15 @@ class Process(multiprocessing.Process, state.State):
     def on_connection_ready(self, name):
         LOGGER.debug('Connection %s indicated it is ready', name)
         self.consumer.set_channel(name, self.connections[name].channel)
+        if self.is_shutting_down:
+            LOGGER.info('Connection %s is ready while shutting down, '
+                        'closing it', name)
+            self.connections[name].shutdown()
+            return
+        if self.is_waiting_to_shutdown:
+            LOGGER.info('Connection %s is ready while a stop is pending, '
+                        'not consuming', name)
+            return
         if all(c.is_idle for c in self.connections.values()):
             for key in self.connections.keys():
                 if self.connections[key].should_consume:
@@ -866,18 +889,21 @@ class Process(multiprocessing.Process, state.State):
         if self.no_ack:
             raise RuntimeError('Can not rejected messages when ack is False')
 
-        if not self.connections[message.connection].is_running:
-            LOGGER.warning('Can not nack message, disconnected from RabbitMQ')
+        if not message.channel.is_open:
+            LOGGER.warning('Can not nack message %s, the channel it was '
+                           'delivered on is closed', message.delivery_tag)
             self.counters[self.CLOSED_ON_COMPLETE] += 1
-            self.connections[message.connection].shutdown()
             return
 
         LOGGER.warning('Rejecting message %s %s requeue', message.delivery_tag,
                        'with' if requeue else 'without')
         message.channel.basic_nack(
             delivery_tag=message.delivery_tag, requeue=requeue)
-        self.measurement.set_tag(self.NACKED, True)
-        self.measurement.set_tag(self.REQUEUED, requeue)
+        # The measurement is reset once processing completes, and pending
+        # messages are requeued during shutdown after that point
+        if self.measurement is not None:
+            self.measurement.set_tag(self.NACKED, True)
+            self.measurement.set_tag(self.REQUEUED, requeue)
 
     def report_stats(self):
         """Create the dict of stats data for the MCP stats queue"""
@@ -1109,8 +1135,12 @@ class Process(multiprocessing.Process, state.State):
         if not self.is_shutting_down:
             self.set_state(self.STATE_SHUTTING_DOWN)
         for name in self.connections:
-            if self.connections[name].is_running:
-                self.connections[name].shutdown()
+            connection = self.connections[name]
+            # A connection that is reopening its channel is connecting, not
+            # running. It must be shut down too, otherwise it never closes
+            # and on_connection_closed never finds every connection closed.
+            if connection.is_running or connection.is_connecting:
+                connection.shutdown()
 
     def stop(self, signum=None, _unused=None):
         """Stop the consumer from consuming by calling BasicCancel and setting

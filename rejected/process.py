@@ -968,11 +968,8 @@ class Process(multiprocessing.Process, state.State):
         kwargs: dict[str, typing.Any] = {
             'dsn': sentry_dsn,
             'send_default_pii': False,
-            'ignore_errors': [
-                'rejected.consumer.ConsumerException',
-                'rejected.consumer.MessageException',
-                'rejected.consumer.ProcessingException',
-            ],
+            # Classes, not names: Sentry matches classes by subclass
+            'ignore_errors': list(log.IGNORED_EXCEPTIONS),
             'integrations': [
                 sentry_sdk.integrations.logging.LoggingIntegration(
                     level=None, event_level=None

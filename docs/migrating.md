@@ -422,7 +422,9 @@ To migrate from `rejected-posthog`:
 rejected reports unhandled consumer exceptions, with the message
 properties (not the body or headers), and exceptions that any logger logs
 at `ERROR` with exception information. It does not report
-`ConsumerException`, `MessageException` or `ProcessingException`. To report
+`RejectedException` or its subclasses (`ConsumerException`,
+`MessageException`, `ProcessingException`). Sentry skips the same
+exceptions. To report
 an exception yourself, call `self.send_exception_to_posthog(sys.exc_info())`.
 
 Each event carries `consumer_name`, `consumer_version`, `rejected_version`,

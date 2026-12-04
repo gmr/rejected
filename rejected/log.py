@@ -54,11 +54,7 @@ class CorrelationAdapter(logging.LoggerAdapter[logging.Logger]):
 
 
 # Exceptions that are part of normal message handling, not errors to report
-IGNORED_EXCEPTIONS = (
-    exceptions.ConsumerException,
-    exceptions.MessageException,
-    exceptions.ProcessingException,
-)
+IGNORED_EXCEPTIONS = (exceptions.RejectedException,)
 
 
 class PostHogHandler(logging.Handler):

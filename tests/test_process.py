@@ -10,7 +10,7 @@ import typing
 import unittest
 from unittest import mock
 
-from rejected import __version__, codecs, consumer, models, process
+from rejected import __version__, codecs, consumer, exceptions, models, process
 from rejected import config as config_module
 from rejected import connection as connection_mod
 
@@ -861,3 +861,14 @@ class PostHogTests(unittest.TestCase):
         except consumer.ProcessingException:
             obj.send_exception_to_posthog(sys.exc_info())
         obj.posthog_client.capture_exception.assert_not_called()
+
+    def test_setup_sentry_ignores_rejected_exceptions(self) -> None:
+        raw = copy.deepcopy(_CONFIG_RAW)
+        raw['sentry_dsn'] = 'https://key@sentry.example.com/1'
+        obj = self.new_process(raw)
+        with mock.patch.object(process.sentry_sdk, 'init') as init:
+            self.assertTrue(obj.setup_sentry(obj.config, 'MockConsumer'))
+        self.assertEqual(
+            init.call_args.kwargs['ignore_errors'],
+            [exceptions.RejectedException],
+        )

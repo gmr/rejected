@@ -34,8 +34,14 @@ class PostHogHandlerTests(unittest.TestCase):
         self.logger.error('no exception')
         self.client.capture_exception.assert_not_called()
 
-    def test_ignored_exception_is_not_captured(self) -> None:
-        self.log_error(exceptions.MessageException('handled'))
+    def test_rejected_exceptions_are_not_captured(self) -> None:
+        for error in (
+            exceptions.RejectedException('base'),
+            exceptions.ConsumerException('consumer'),
+            exceptions.MessageException('message'),
+            exceptions.ProcessingException('processing'),
+        ):
+            self.log_error(error)
         self.client.capture_exception.assert_not_called()
 
     def test_install_adds_handler_once(self) -> None:

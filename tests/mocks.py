@@ -9,6 +9,7 @@ __version__ = '99.99.99'
 
 CONNECTION = mock.Mock('pika.process.Connection')
 CHANNEL = mock.Mock('pika.channel.Channel')
+CHANNEL.is_open = True
 METHOD = spec.Basic.Deliver('ctag0', 1, False, 'exchange', 'routing_key')
 PROPERTIES = spec.BasicProperties(
     content_type='application/json',

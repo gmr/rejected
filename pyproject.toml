@@ -39,6 +39,7 @@ dependencies = [
 avro = ["fastavro>=1.7", "httpx>=0.27"]
 html = ["beautifulsoup4"]
 msgpack = ["u-msgpack-python"]
+posthog = ["posthog>=8,<9"]
 prometheus = ["prometheus-client>=0.20"]
 sentry = ["sentry-sdk>=2,<3"]
 
@@ -144,7 +145,7 @@ warn_unused_configs = true
 [[tool.mypy.overrides]]
 module = [
   "pika.*", "bs4", "umsgpack", "fastavro", "httpx", "yaml",
-  "prometheus_client",
+  "posthog", "prometheus_client",
   "sentry_sdk", "sentry_sdk.integrations",
   "sentry_sdk.integrations.logging"
 ]

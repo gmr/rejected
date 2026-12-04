@@ -34,6 +34,7 @@ class ControllerInitTests(unittest.TestCase):
         self.assertFalse(ctrl._reload_requested)
         self.assertFalse(ctrl._shutdown_requested)
         self.assertFalse(ctrl._sentry_client)
+        self.assertIsNone(ctrl._posthog_client)
 
     def test_stores_args_and_config(self):
         args = _make_args()

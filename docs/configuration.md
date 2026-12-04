@@ -15,6 +15,8 @@ The application section contains the following top-level options:
 |--------|-------------|---------|
 | `poll_interval` | How often to poll consumer processes for status (seconds) | `60.0` |
 | `sentry_dsn` | Global Sentry DSN for all consumers | |
+| `posthog_api_key` | Global PostHog project API key for all consumers. Requires `rejected[posthog]`. | |
+| `posthog_host` | Global PostHog host | `https://us.i.posthog.com` |
 | `shutdown_timeout` | Time limit in seconds for each shutdown step. A consumer process waits this long for in-flight messages to finish, then for its connections to close, then for cleanup tasks such as an asynchronous `consumer.shutdown()`. In-flight messages that are not done in time are cancelled. RabbitMQ redelivers them only when `ack` is `true`. Cleanup tasks that are not done in time are abandoned. The master waits this long for consumer processes to exit before it kills them. This master wait starts at the same time as the consumer steps, so a consumer step gets time only until the master kills the process. Increase it if your consumer needs more time to finish or clean up, but this does not give each step its full time. | `5.0` |
 | `schema_registry` | Avro schema registry configuration (see below) | |
 | `stats` | Metrics submission configuration | |
@@ -128,6 +130,8 @@ Each consumer entry is a named object with the following attributes:
 | `error_exchange` | Exchange to republish messages to on `ProcessingException` | |
 | `error_max_retry` | Max `ProcessingException` retries before dropping | |
 | `sentry_dsn` | Consumer-specific Sentry DSN (overrides global) | |
+| `posthog_api_key` | Consumer-specific PostHog project API key (overrides global) | |
+| `posthog_host` | Consumer-specific PostHog host (overrides global) | |
 | `drop_exchange` | Exchange to publish dropped messages to | |
 | `drop_invalid_messages` | Drop messages with non-matching type instead of raising `MessageException` | |
 | `message_type` | Validate message `type` property before processing | |
@@ -248,6 +252,7 @@ Logging:
 Application:
   poll_interval: 10.0
   # sentry_dsn: https://your-sentry-dsn
+  # posthog_api_key: phc_your-project-api-key
   stats:
     log: true
     prometheus:

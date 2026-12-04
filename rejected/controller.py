@@ -19,7 +19,12 @@ try:
 except ImportError:
     sentry_sdk = None
 
-from . import __version__, mcp
+try:
+    import posthog
+except ImportError:
+    posthog = None
+
+from . import __version__, log, mcp
 from . import config as config_module
 
 LOGGER = logging.getLogger(__name__)
@@ -51,6 +56,17 @@ class Controller:
                 init_kwargs['environment'] = os.environ['ENVIRONMENT']
             sentry_sdk.init(**init_kwargs)
             self._sentry_client = True
+        self._posthog_client: typing.Any = None
+        if posthog and cfg.posthog_api_key:
+            properties = {'rejected_version': __version__}
+            if os.environ.get('ENVIRONMENT'):
+                properties['environment'] = os.environ['ENVIRONMENT']
+            self._posthog_client = posthog.Posthog(
+                cfg.posthog_api_key,
+                host=cfg.posthog_host,
+                super_properties=properties,
+            )
+            log.PostHogHandler.install(self._posthog_client)
 
     def run(self) -> None:
         """Run the application: set up signals, start MCP, block until
@@ -85,6 +101,9 @@ class Controller:
                 if self._sentry_client:
                     LOGGER.debug('Sending exception to sentry')
                     sentry_sdk.capture_exception(exc_info)
+                if self._posthog_client:
+                    LOGGER.debug('Sending exception to PostHog')
+                    self._posthog_client.capture_exception(exc_info)
                 raise
             finally:
                 # Always stop children on the main thread once the run loop
@@ -100,6 +119,8 @@ class Controller:
                 self.config = config_module.load(self.args.config)
                 if self.config.logging:
                     logging.config.dictConfig(self.config.logging)
+                    if self._posthog_client:
+                        log.PostHogHandler.install(self._posthog_client)
             except (FileNotFoundError, ValueError) as exc:
                 LOGGER.error(
                     'Failed to reload configuration: %s — restarting '

@@ -370,6 +370,9 @@ class _Consumer:
     def send_exception_to_sentry(self, exc_info: typing.Any) -> None:
         self._process.send_exception_to_sentry(exc_info)
 
+    def send_exception_to_posthog(self, exc_info: typing.Any) -> None:
+        self._process.send_exception_to_posthog(exc_info)
+
     def set_sentry_context(self, tag: str, value: str) -> None:
         if sentry_sdk and self._process and self._process.sentry_client:
             sentry_sdk.set_tag(tag, value)
@@ -453,6 +456,10 @@ class _Consumer:
     def _log_exception(
         self, ctx: models.ProcessingContext, msg_format: str, *args: typing.Any
     ) -> None:
+        if self._process:
+            # Report to PostHog before logging: the PostHog log handler then
+            # skips the exception, so the event keeps the message properties.
+            self._process.send_exception_to_posthog(sys.exc_info(), ctx)
         self.logger.exception(msg_format, *args, exc_info=True)
         if self._process:
             self._process.send_exception_to_sentry(sys.exc_info(), ctx)

@@ -37,6 +37,7 @@ pip install rejected[html]        # HTML message body support
 pip install rejected[msgpack]     # MessagePack support
 pip install rejected[prometheus]  # Prometheus metrics exporter
 pip install rejected[sentry]      # Sentry error reporting
+pip install rejected[posthog]     # PostHog error reporting
 ```
 
 ## Documentation

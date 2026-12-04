@@ -280,6 +280,15 @@ wheels = [
 ]
 
 [[package]]
+name = "distro"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/f8/98eea607f65de6527f8a2e8885fc8015d3e6f5775df186e443e0964a11c3/distro-1.9.0.tar.gz", hash = "sha256:2fa77c6fd8940f116ee1d6b94a2f90b13b5ea8d019b98bc8bafdcabcdd9bdbed", size = 60722, upload-time = "2023-12-24T09:54:32.31Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/12/b3/231ffd4ab1fc9d679809f356cebee130ac7daa00d6d6f3206dd4fd137e9e/distro-1.9.0-py3-none-any.whl", hash = "sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2", size = 20277, upload-time = "2023-12-24T09:54:30.421Z" },
+]
+
+[[package]]
 name = "fastavro"
 version = "1.12.1"
 source = { registry = "https://pypi.org/simple" }
@@ -778,6 +787,20 @@ wheels = [
 ]
 
 [[package]]
+name = "posthog"
+version = "8.13.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "distro" },
+    { name = "requests" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d5/80/15fc70c9a51a56bba8f766172b8ae94fce598a43978604b8450f7736d11d/posthog-8.13.0.tar.gz", hash = "sha256:8fd28306c64a220243f31889f73e20c9dc4125ee44759fd9ee33f1befafcf8ca", size = 590836, upload-time = "2026-12-04T20:17:31.409Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/09/f3/25ced2714567ecf51aee031ac0f2507394baf4af052d4cf8cb7630a79eb2/posthog-8.13.0-py3-none-any.whl", hash = "sha256:ce7f21c46a3675381256ed30e711676bb22daf5ec3f10c43126c96023c350dbe", size = 672797, upload-time = "2026-12-04T20:17:29.303Z" },
+]
+
+[[package]]
 name = "pre-commit"
 version = "4.5.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1051,6 +1074,9 @@ html = [
 msgpack = [
     { name = "u-msgpack-python" },
 ]
+posthog = [
+    { name = "posthog" },
+]
 prometheus = [
     { name = "prometheus-client" },
 ]
@@ -1081,6 +1107,7 @@ requires-dist = [
     { name = "fastavro", marker = "extra == 'avro'", specifier = ">=1.7" },
     { name = "httpx", marker = "extra == 'avro'", specifier = ">=0.27" },
     { name = "pika", specifier = ">=1.2.0,<3" },
+    { name = "posthog", marker = "extra == 'posthog'", specifier = ">=8,<9" },
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.20" },
     { name = "psutil" },
     { name = "pydantic", specifier = ">=2,<3" },
@@ -1088,7 +1115,7 @@ requires-dist = [
     { name = "sentry-sdk", marker = "extra == 'sentry'", specifier = ">=2,<3" },
     { name = "u-msgpack-python", marker = "extra == 'msgpack'" },
 ]
-provides-extras = ["avro", "html", "msgpack", "prometheus", "sentry"]
+provides-extras = ["avro", "html", "msgpack", "posthog", "prometheus", "sentry"]
 
 [package.metadata.requires-dev]
 dev = [

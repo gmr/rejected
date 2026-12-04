@@ -15,6 +15,7 @@ The application section contains the following top-level options:
 |--------|-------------|---------|
 | `poll_interval` | How often to poll consumer processes for status (seconds) | `60.0` |
 | `sentry_dsn` | Global Sentry DSN for all consumers | |
+| `shutdown_timeout` | How long to wait for consumer processes to finish in-flight messages and exit before they are killed (seconds) | `5.0` |
 | `schema_registry` | Avro schema registry configuration (see below) | |
 | `stats` | Metrics submission configuration | |
 | `Connections` | RabbitMQ connection definitions | |

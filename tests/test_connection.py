@@ -137,6 +137,23 @@ class ShutdownTests(unittest.TestCase):
         )
         conn.shutdown()  # must not raise
 
+    def test_cancel_consume_keeps_channel_open(self) -> None:
+        """Cancelling the consumer does not close the channel."""
+        conn = _make_connection()
+        conn.set_state(conn.STATE_ACTIVE)
+        conn.channel = mock.Mock()
+        conn.cancel_consume()
+        conn.channel.basic_cancel.assert_called_once_with(conn.consumer_tag)
+        conn.channel.close.assert_not_called()
+        self.assertTrue(conn.is_idle)
+
+    def test_cancel_consume_is_noop_when_not_active(self) -> None:
+        conn = _make_connection()
+        conn.set_state(conn.STATE_IDLE)
+        conn.channel = mock.Mock()
+        conn.cancel_consume()
+        conn.channel.basic_cancel.assert_not_called()
+
     def test_on_failure_keeps_connection_attribute(self) -> None:
         """#74 on_failure no longer deletes self.connection."""
         conn = _make_connection()

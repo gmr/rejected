@@ -193,3 +193,23 @@ class RetirePollResultsTests(MCPTestCase):
         self._obj.last_poll_results = {'foo': {}}
         self._obj.retire_poll_results('foo', 'foo-1')
         self.assertNotIn('foo', self._obj.consumer_baselines)
+
+
+class ShutdownTimeoutTests(MCPTestCase):
+    def test_default(self):
+        self.assertEqual(self._obj.shutdown_timeout, 5.0)
+
+    @mock.patch('rejected.mcp.signal')
+    @mock.patch('rejected.mcp.multiprocessing.active_children')
+    @mock.patch('rejected.mcp.time.sleep')
+    def test_waits_for_shutdown_timeout(self, sleep, _children, _signal):
+        self._obj.shutdown_timeout = 30.0
+        with (
+            mock.patch.object(
+                self._obj, 'active_processes', return_value=[mock.Mock()]
+            ),
+            mock.patch.object(self._obj, 'kill_processes') as kill,
+        ):
+            self._obj.stop_processes()
+        self.assertEqual(sleep.call_count, 60)
+        kill.assert_called_once()

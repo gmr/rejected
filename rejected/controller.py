@@ -62,21 +62,11 @@ class Controller:
     def _setup_posthog(self) -> None:
         """Make the PostHog client agree with the current configuration.
 
-        Remove the handler of the old client and shut the old client down,
-        then create a new client if the configuration has an API key.
+        Create a new client if the configuration has an API key, replace
+        the handler of the old client, then shut the old client down.
 
         """
-        old = self._posthog_client
-        if old:
-            root = logging.getLogger()
-            for handler in list(root.handlers):
-                if (
-                    isinstance(handler, log.PostHogHandler)
-                    and handler.client is old
-                ):
-                    root.removeHandler(handler)
-            old.shutdown()
-            self._posthog_client = None
+        old, self._posthog_client = self._posthog_client, None
         if posthog and self.config.posthog_api_key:
             properties = {'rejected_version': __version__}
             if os.environ.get('ENVIRONMENT'):
@@ -86,7 +76,9 @@ class Controller:
                 host=self.config.posthog_host,
                 super_properties=properties,
             )
-            log.PostHogHandler.install(self._posthog_client)
+        log.PostHogHandler.install(self._posthog_client)
+        if old:
+            old.shutdown()
 
     def run(self) -> None:
         """Run the application: set up signals, start MCP, block until

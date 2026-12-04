@@ -171,6 +171,7 @@ class _Consumer:
             msg.correlation_id = cid
         self._correlation_id = cid
         log.correlation_id.set(cid)
+        log.processing_context.set(ctx)
 
         if msg.type:
             self.set_sentry_context('type', msg.type)

@@ -44,6 +44,37 @@ class PostHogHandlerTests(unittest.TestCase):
             self.log_error(error)
         self.client.capture_exception.assert_not_called()
 
+    def test_logged_exception_has_message_properties(self) -> None:
+        ctx = mock.Mock()
+        ctx.message.model_dump.return_value = {'delivery_tag': 7}
+        ctx.received_at = 0
+        token = log.processing_context.set(ctx)
+        self.addCleanup(log.processing_context.reset, token)
+        self.log_error(ValueError('boom'))
+        properties = self.client.capture_exception.call_args.kwargs[
+            'properties'
+        ]
+        self.assertEqual(properties['delivery_tag'], 7)
+        self.assertIn('time_spent', properties)
+        ctx.message.model_dump.assert_called_once_with(
+            exclude={'body', 'headers'}
+        )
+
+    def test_install_replaces_other_handlers(self) -> None:
+        root = logging.getLogger()
+        self.addCleanup(log.PostHogHandler.install, None)
+        log.PostHogHandler.install(mock.Mock())
+        log.PostHogHandler.install(self.client)
+        handlers = [
+            h for h in root.handlers if isinstance(h, log.PostHogHandler)
+        ]
+        self.assertEqual(len(handlers), 1)
+        self.assertIs(handlers[0].client, self.client)
+        log.PostHogHandler.install(None)
+        self.assertFalse(
+            any(isinstance(h, log.PostHogHandler) for h in root.handlers)
+        )
+
     def test_install_adds_handler_once(self) -> None:
         root = logging.getLogger()
         self.addCleanup(

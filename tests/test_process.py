@@ -808,9 +808,14 @@ class PostHogTests(unittest.TestCase):
 
     def test_setup_posthog_without_api_key(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
-        with mock.patch.object(process, 'posthog') as posthog:
+        with (
+            mock.patch.object(process, 'posthog') as posthog,
+            mock.patch('rejected.log.PostHogHandler.install') as install,
+        ):
             self.assertIsNone(obj.setup_posthog(obj.config))
         posthog.Posthog.assert_not_called()
+        # Removes a PostHog handler inherited from the parent process
+        install.assert_called_once_with(None)
 
     def test_setup_posthog_consumer_overrides_global(self) -> None:
         raw = copy.deepcopy(_CONFIG_RAW)
@@ -830,6 +835,7 @@ class PostHogTests(unittest.TestCase):
             'consumer',
             host='https://global',
             super_properties={
+                'consumer_name': 'MockConsumer',
                 'rejected_version': __version__,
                 'environment': 'test',
             },
@@ -847,7 +853,6 @@ class PostHogTests(unittest.TestCase):
         args, kwargs = obj.posthog_client.capture_exception.call_args
         self.assertEqual(args, (exc_info,))
         properties = kwargs['properties']
-        self.assertEqual(properties['consumer_name'], 'MockConsumer')
         self.assertEqual(properties['delivery_tag'], 1)
         self.assertIn('time_spent', properties)
         self.assertNotIn('body', properties)

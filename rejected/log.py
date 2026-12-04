@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import math
+import time
 import typing
 
-from . import exceptions
+from . import exceptions, models
 
 # Per-task correlation id. Set for each message in _Consumer._pre_execute;
 # because each message is processed in its own asyncio task, the value is
@@ -56,6 +58,30 @@ class CorrelationAdapter(logging.LoggerAdapter[logging.Logger]):
 # Exceptions that are part of normal message handling, not errors to report
 IGNORED_EXCEPTIONS = (exceptions.RejectedException,)
 
+# The message that the current asyncio task processes. Set with
+# correlation_id in _Consumer._pre_execute, so PostHogHandler can add the
+# message properties to exceptions that consumer code logs.
+processing_context: contextvars.ContextVar[models.ProcessingContext | None] = (
+    contextvars.ContextVar('processing_context', default=None)
+)
+
+
+def posthog_properties(
+    ctx: models.ProcessingContext | None,
+) -> dict[str, typing.Any]:
+    """Return the PostHog event properties for the message in ctx.
+
+    The body and headers are not sent: they can hold PII.
+
+    """
+    if ctx is None:
+        return {}
+    properties = ctx.message.model_dump(exclude={'body', 'headers'})
+    properties['time_spent'] = math.ceil(
+        (time.monotonic() - ctx.received_at) * 1000
+    )
+    return properties
+
 
 class PostHogHandler(logging.Handler):
     """Send exceptions logged at ERROR or above to PostHog.
@@ -83,14 +109,22 @@ class PostHogHandler(logging.Handler):
             properties={
                 'logger': record.name,
                 'log_message': record.getMessage(),
+                **posthog_properties(processing_context.get()),
             },
         )
 
     @classmethod
     def install(cls, client: typing.Any) -> None:
-        """Add a handler for the client to the root logger, if not there."""
+        """Make a handler for client the only PostHog handler on the root
+        logger. With no client, remove all PostHog handlers.
+
+        This also removes a handler that a consumer process inherits from
+        the parent process when it forks.
+
+        """
         root = logging.getLogger()
-        if not any(
-            isinstance(h, cls) and h.client is client for h in root.handlers
-        ):
+        for handler in list(root.handlers):
+            if isinstance(handler, cls):
+                root.removeHandler(handler)
+        if client:
             root.addHandler(cls(client))

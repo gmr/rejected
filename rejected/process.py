@@ -906,19 +906,9 @@ class Process(multiprocessing.Process, state.State):
             return
         if isinstance(exc_info[1], log.IGNORED_EXCEPTIONS):
             return
-        properties: dict[str, typing.Any] = {
-            'consumer_name': self.consumer_name
-        }
-        if self.consumer_version:
-            properties['consumer_version'] = self.consumer_version
-        if ctx:
-            # The body and headers are not sent: they can hold PII.
-            properties.update(
-                ctx.message.model_dump(exclude={'body', 'headers'})
-            )
-            properties['time_spent'] = math.ceil(
-                (time.monotonic() - ctx.received_at) * 1000
-            )
+        properties = log.posthog_properties(
+            ctx or log.processing_context.get()
+        )
         LOGGER.debug('Sending exception to PostHog')
         self.posthog_client.capture_exception(exc_info, properties=properties)
 
@@ -986,15 +976,22 @@ class Process(multiprocessing.Process, state.State):
     def setup_posthog(self, cfg: models.Config) -> typing.Any:
         """Return a PostHog client if configured and posthog is installed."""
         api_key = self.consumer_config.posthog_api_key or cfg.posthog_api_key
-        if not posthog or not api_key:
-            return None
-        host = self.consumer_config.posthog_host or cfg.posthog_host
-        properties = {'rejected_version': __version__}
-        if os.environ.get('ENVIRONMENT'):
-            properties['environment'] = os.environ['ENVIRONMENT']
-        client = posthog.Posthog(
-            api_key, host=host, super_properties=properties
-        )
+        client = None
+        if posthog and api_key:
+            properties = {
+                'consumer_name': self.consumer_name,
+                'rejected_version': __version__,
+            }
+            if self.consumer_version:
+                properties['consumer_version'] = self.consumer_version
+            if os.environ.get('ENVIRONMENT'):
+                properties['environment'] = os.environ['ENVIRONMENT']
+            client = posthog.Posthog(
+                api_key,
+                host=self.consumer_config.posthog_host or cfg.posthog_host,
+                super_properties=properties,
+            )
+        # Also replaces a handler inherited from the parent process
         log.PostHogHandler.install(client)
         return client
 

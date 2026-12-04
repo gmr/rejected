@@ -193,12 +193,11 @@ class _Consumer:
                 return models.Result.MESSAGE_EXCEPTION
 
         # Check error retry limit
-        if self._error_max_retry and _PROCESSING_EXCEPTIONS in (
-            msg.headers or {}
-        ):
-            raw_count = msg.headers[_PROCESSING_EXCEPTIONS]
+        headers = msg.headers or {}
+        if self._error_max_retry and _PROCESSING_EXCEPTIONS in headers:
+            raw_count = headers[_PROCESSING_EXCEPTIONS]
             try:
-                count = int(raw_count)  # type: ignore[arg-type]
+                count = int(raw_count)  # ty: ignore[invalid-argument-type]
             except (ValueError, TypeError):
                 # Unparseable counts are treated as 0 so the message keeps
                 # flowing rather than looping forever on a ValueError.
@@ -549,7 +548,7 @@ class _Consumer:
         msg_headers = ctx.message.headers or {}
         raw_prev = msg_headers.get(_PROCESSING_EXCEPTIONS, 0)
         try:
-            prev = int(raw_prev)  # type: ignore[arg-type]
+            prev = int(raw_prev)  # ty: ignore[invalid-argument-type]
         except (ValueError, TypeError):
             prev = 0
         headers[_PROCESSING_EXCEPTIONS] = prev + 1

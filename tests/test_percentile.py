@@ -5,7 +5,7 @@ from rejected import utils
 
 class PercentileTestCase(unittest.TestCase):
     def test_90th_percentile(self):
-        values = [
+        values: list[float] = [
             43,
             54,
             56,
@@ -35,7 +35,7 @@ class PercentileTestCase(unittest.TestCase):
         self.assertEqual(utils.percentile(values, 90), 98)
 
     def test_50th_percentile(self):
-        values = [
+        values: list[float] = [
             43,
             54,
             56,

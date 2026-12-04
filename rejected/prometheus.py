@@ -14,6 +14,9 @@ try:
 except ImportError:
     prometheus_client = None
 
+if typing.TYPE_CHECKING:
+    from prometheus_client import Counter, Gauge, Histogram
+
 LOGGER = logging.getLogger(__name__)
 
 _metrics: dict[str, typing.Any] = {}
@@ -159,11 +162,12 @@ def start(port: int, address: str = '127.0.0.1') -> None:
     )
 
 
-def _get_custom_histogram(key: str) -> 'prometheus_client.Histogram':
+def _get_custom_histogram(key: str) -> 'Histogram':
     """Get or create a custom duration Histogram for ad-hoc consumer stats."""
     safe = _safe_name(key)
     metric_key = f'custom_duration_{safe}'
     if metric_key not in _metrics:
+        assert prometheus_client is not None
         _metrics[metric_key] = prometheus_client.Histogram(
             f'rejected_custom_{safe}_seconds',
             f'Custom duration: {key}',
@@ -173,11 +177,12 @@ def _get_custom_histogram(key: str) -> 'prometheus_client.Histogram':
     return _metrics[metric_key]
 
 
-def _get_custom_counter(key: str) -> 'prometheus_client.Counter':
+def _get_custom_counter(key: str) -> 'Counter':
     """Get or create a custom Counter for ad-hoc consumer stats."""
     safe = _safe_name(key)
     metric_key = f'custom_counter_{safe}'
     if metric_key not in _metrics:
+        assert prometheus_client is not None
         _metrics[metric_key] = prometheus_client.Counter(
             f'rejected_custom_{safe}_total',
             f'Custom counter: {key}',
@@ -186,11 +191,12 @@ def _get_custom_counter(key: str) -> 'prometheus_client.Counter':
     return _metrics[metric_key]
 
 
-def _get_custom_gauge(key: str) -> 'prometheus_client.Gauge':
+def _get_custom_gauge(key: str) -> 'Gauge':
     """Get or create a custom Gauge for ad-hoc consumer stats."""
     safe = _safe_name(key)
     metric_key = f'custom_gauge_{safe}'
     if metric_key not in _metrics:
+        assert prometheus_client is not None
         _metrics[metric_key] = prometheus_client.Gauge(
             f'rejected_custom_{safe}', f'Custom gauge: {key}', ['consumer']
         )

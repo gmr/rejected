@@ -24,9 +24,9 @@ import pika.spec
 
 try:
     import sentry_sdk
-    from sentry_sdk import logging as sentry_logging
+    import sentry_sdk.integrations.logging
 except ImportError:
-    sentry_sdk, sentry_logging = None, None
+    sentry_sdk = None
 
 try:
     import posthog
@@ -869,7 +869,7 @@ class Process(multiprocessing.Process, state.State):
         :param ctx: optional processing context for the message being handled
 
         """
-        if not self.sentry_client:
+        if not self.sentry_client or not sentry_sdk:
             LOGGER.debug('No sentry_client, aborting')
             return
 
@@ -965,7 +965,7 @@ class Process(multiprocessing.Process, state.State):
         sentry_dsn = self.consumer_config.sentry_dsn or cfg.sentry_dsn
         if not sentry_sdk or not sentry_dsn:
             return False
-        kwargs = {
+        kwargs: dict[str, typing.Any] = {
             'dsn': sentry_dsn,
             'send_default_pii': False,
             'ignore_errors': [
@@ -974,7 +974,9 @@ class Process(multiprocessing.Process, state.State):
                 'rejected.consumer.ProcessingException',
             ],
             'integrations': [
-                sentry_logging.LoggingIntegration(level=None, event_level=None)
+                sentry_sdk.integrations.logging.LoggingIntegration(
+                    level=None, event_level=None
+                )
             ],
         }
         if os.environ.get('ENVIRONMENT'):
@@ -1209,11 +1211,11 @@ class Process(multiprocessing.Process, state.State):
 
     @property
     def stats_queue(self) -> 'multiprocessing.Queue[dict[str, typing.Any]]':
-        return self._kwargs['stats_queue']  # type: ignore[no-any-return]
+        return self._kwargs['stats_queue']
 
     @property
     def max_messages(self) -> int | None:
-        return self._kwargs.get('max_messages')  # type: ignore[no-any-return]
+        return self._kwargs.get('max_messages')
 
     @property
     def too_many_errors(self) -> bool:

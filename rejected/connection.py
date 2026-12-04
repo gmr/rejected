@@ -8,6 +8,7 @@ import typing
 
 import pika
 import pika.channel
+import pika.connection
 import pika.exceptions
 import pika.frame
 import pika.spec
@@ -145,12 +146,8 @@ class Connection(state.State):
             self.set_state(self.STATE_CLOSED)
             self.callbacks.on_closed(self.name)
             return
-        self.connection.add_on_connection_blocked_callback(
-            self.on_blocked  # type: ignore[arg-type]
-        )
-        self.connection.add_on_connection_unblocked_callback(
-            self.on_unblocked  # type: ignore[arg-type]
-        )
+        self.connection.add_on_connection_blocked_callback(self.on_blocked)
+        self.connection.add_on_connection_unblocked_callback(self.on_unblocked)
 
     def on_open_error(
         self,
@@ -177,7 +174,7 @@ class Connection(state.State):
 
     def on_blocked(
         self,
-        _conn: asyncio_connection.AsyncioConnection,
+        _conn: pika.connection.Connection,
         method: pika.frame.Method[pika.spec.Connection.Blocked],
     ) -> None:
         LOGGER.warning('Connection %s is blocked: %r', self.name, method)
@@ -186,7 +183,7 @@ class Connection(state.State):
 
     def on_unblocked(
         self,
-        _conn: asyncio_connection.AsyncioConnection,
+        _conn: pika.connection.Connection,
         method: pika.frame.Method[pika.spec.Connection.Unblocked],
     ) -> None:
         LOGGER.warning('Connection %s is unblocked: %r', self.name, method)
@@ -373,7 +370,7 @@ class Connection(state.State):
             self.config.port,
             self.config.vhost,
             pika.PlainCredentials(self.config.user, self.config.password),
-            ssl_options=self._ssl_options,  # type: ignore[arg-type]
+            ssl_options=self._ssl_options,  # ty: ignore[invalid-argument-type]
             frame_max=self.config.frame_max,
             socket_timeout=self.config.socket_timeout,
             heartbeat=self.config.heartbeat_interval,

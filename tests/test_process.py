@@ -4,6 +4,7 @@ import asyncio
 import copy
 import datetime
 import signal
+import sys
 import time
 import typing
 import unittest
@@ -16,7 +17,7 @@ from rejected import connection as connection_mod
 from . import mocks, test_state
 
 # Raw config dict for building pydantic Config objects
-_CONFIG_RAW: typing.ClassVar[dict] = {
+_CONFIG_RAW: dict[str, typing.Any] = {
     'stats': {'statsd': {'enabled': False}},
     'Connections': {
         'MockConnection': {
@@ -118,6 +119,7 @@ def _make_ctx(
 
 
 class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
+    _obj: process.Process
     config: typing.ClassVar[config_module.Config] = _make_config()
 
     mock_args: typing.ClassVar[dict[str, typing.Any]] = {
@@ -837,7 +839,10 @@ class PostHogTests(unittest.TestCase):
         obj = self.new_process(_CONFIG_RAW)
         obj.posthog_client = mock.Mock()
         ctx = _make_ctx(message=_make_message())
-        exc_info = (ValueError, ValueError('boom'), None)
+        try:
+            raise ValueError('boom')
+        except ValueError:
+            exc_info = sys.exc_info()
         obj.send_exception_to_posthog(exc_info, ctx)
         args, kwargs = obj.posthog_client.capture_exception.call_args
         self.assertEqual(args, (exc_info,))
@@ -851,6 +856,8 @@ class PostHogTests(unittest.TestCase):
     def test_send_exception_to_posthog_ignores_handled(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
         obj.posthog_client = mock.Mock()
-        error = consumer.ProcessingException('handled')
-        obj.send_exception_to_posthog((type(error), error, None))
+        try:
+            raise consumer.ProcessingException('handled')
+        except consumer.ProcessingException:
+            obj.send_exception_to_posthog(sys.exc_info())
         obj.posthog_client.capture_exception.assert_not_called()

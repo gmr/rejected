@@ -13,6 +13,7 @@ from . import test_state
 
 
 class TestMCP(test_state.TestState):
+    _obj: mcp.MasterControlProgram
     CONFIG: typing.ClassVar[dict] = {'poll_interval': 30.0, 'Consumers': {}}
 
     @mock.patch.object(multiprocessing, 'Queue')

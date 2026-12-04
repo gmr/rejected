@@ -18,7 +18,10 @@ class TestImportNamspacedClass(unittest.TestCase):
         (_result_class, result_version) = utils.import_consumer(
             'logging.Logger'
         )
-        self.assertEqual(result_version, logging.__version__)
+        self.assertEqual(
+            result_version,
+            logging.__version__,  # ty: ignore[missing-attribute]
+        )
 
     def test_import_consumer_no_version(self):
         (_result_class, result_version) = utils.import_consumer(

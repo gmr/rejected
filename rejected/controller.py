@@ -98,7 +98,7 @@ class Controller:
                 self._shutdown_requested = True
             except Exception:
                 exc_info = sys.exc_info()
-                if self._sentry_client:
+                if self._sentry_client and sentry_sdk:
                     LOGGER.debug('Sending exception to sentry')
                     sentry_sdk.capture_exception(exc_info)
                 if self._posthog_client:

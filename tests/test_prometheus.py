@@ -31,6 +31,7 @@ class PrometheusTestCase(_RequiresPrometheusClient):
         prometheus._started = True
 
     def tearDown(self):
+        assert prometheus_client is not None
         for collector in prometheus._metrics.values():
             try:
                 prometheus_client.REGISTRY.unregister(collector)
@@ -62,6 +63,7 @@ class CustomMetricCacheTestCase(PrometheusTestCase):
 class ObserveTestCase(PrometheusTestCase):
     def setUp(self):
         super().setUp()
+        assert prometheus_client is not None
         self._created = [
             prometheus_client.Histogram(
                 'test_duration_seconds', 'help', ['consumer']
@@ -74,6 +76,7 @@ class ObserveTestCase(PrometheusTestCase):
         prometheus._metrics['message_age'] = self._created[1]
 
     def tearDown(self):
+        assert prometheus_client is not None
         for collector in self._created:
             try:
                 prometheus_client.REGISTRY.unregister(collector)

@@ -93,9 +93,13 @@ class EventLoopBindingTests(unittest.TestCase):
         )
         self.addCleanup(conn.connection.close)
         self.assertIs(conn.ioloop, self.loop)
-        self.assertIs(conn.connection._nbio.get_native_ioloop(), self.loop)
+        nbio = conn.connection._nbio  # ty: ignore[missing-attribute]
+        self.assertIs(nbio.get_native_ioloop(), self.loop)
         # The connect workflow must already be scheduled on our loop.
-        self.assertTrue(self.loop._ready or self.loop._scheduled)
+        self.assertTrue(
+            self.loop._ready  # ty: ignore[missing-attribute]
+            or self.loop._scheduled  # ty: ignore[missing-attribute]
+        )
 
     def test_reconnect_runs_on_the_process_loop(self) -> None:
         cfg = _config().connections['MockConnection']
@@ -112,7 +116,8 @@ class EventLoopBindingTests(unittest.TestCase):
         conn.set_state(conn.STATE_CLOSED)
         reconnected = conn.connect()
         self.addCleanup(reconnected.close)
-        self.assertIs(reconnected._nbio.get_native_ioloop(), self.loop)
+        nbio = reconnected._nbio  # ty: ignore[missing-attribute]
+        self.assertIs(nbio.get_native_ioloop(), self.loop)
 
 
 class ShutdownTests(unittest.TestCase):

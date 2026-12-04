@@ -56,9 +56,9 @@ Documentation = "https://gmr.github.io/rejected"
 dev = [
   "build",
   "coverage[toml]",
-  "mypy",
   "pre-commit",
   "ruff",
+  "ty",
   "types-pika",
   "types-psutil",
   "types-PyYAML"
@@ -137,16 +137,5 @@ max-complexity = 15
 "tests/**/*.py" = ["S"]
 "utils/**/*.py" = ["S311"]
 
-[tool.mypy]
-strict = true
-warn_return_any = true
-warn_unused_configs = true
-
-[[tool.mypy.overrides]]
-module = [
-  "pika.*", "bs4", "umsgpack", "fastavro", "httpx", "yaml",
-  "posthog", "prometheus_client",
-  "sentry_sdk", "sentry_sdk.integrations",
-  "sentry_sdk.integrations.logging"
-]
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["rejected", "tests"]

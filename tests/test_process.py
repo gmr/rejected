@@ -539,6 +539,40 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
                 p.on_processed(ctx)
         sc.assert_called_once()
 
+    def test_stop_while_processing_sets_drain_deadline(self) -> None:
+        """stop() while processing limits the wait for in-flight work."""
+        p = self.mock_setup()
+        p.state = p.STATE_PROCESSING
+        with mock.patch.object(p.ioloop, 'call_later') as call_later:
+            p.stop()
+        call_later.assert_called_once_with(
+            p.config.shutdown_timeout, p._on_drain_timeout
+        )
+
+    async def test_drain_timeout_cancels_and_shuts_down(self) -> None:
+        """A message that never finishes does not block shutdown."""
+        p = self.mock_setup()
+        p.state = p.STATE_STOP_REQUESTED
+        p._schedule(asyncio.Event().wait())
+        task = next(iter(p._tasks))
+        p._in_flight[('c', 1, 2)] = _make_ctx()
+        with (
+            mock.patch.object(p, 'shutdown_connections') as sc,
+            self.assertLogs('rejected.process', 'WARNING') as logs,
+        ):
+            p._on_drain_timeout()
+        sc.assert_called_once()
+        self.assertIn('1 message(s) still in flight', logs.output[0])
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+    def test_drain_timeout_after_drain_is_noop(self) -> None:
+        p = self.mock_setup()
+        p.state = p.STATE_SHUTTING_DOWN
+        with mock.patch.object(p, 'shutdown_connections') as sc:
+            p._on_drain_timeout()
+        sc.assert_not_called()
+
     def test_stop_while_processing_cancels_consume(self) -> None:
         """stop() while processing stops deliveries but keeps channels
         open for the in-flight messages.
@@ -606,6 +640,23 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self._obj._complete_pending_tasks()
         self.assertTrue(task.done())
         self.assertEqual(ran, [True])
+
+    def test_complete_pending_tasks_abandons_stuck_tasks(self) -> None:
+        """A task that never finishes does not block the process exit."""
+        loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
+        self._obj.ioloop = loop
+        task = loop.create_task(asyncio.Event().wait())
+        config = self._obj.config.model_copy(update={'shutdown_timeout': 0.01})
+        with (
+            mock.patch.object(
+                type(self._obj), 'config', new_callable=mock.PropertyMock
+            ) as cfg,
+            self.assertLogs('rejected.process', 'WARNING'),
+        ):
+            cfg.return_value = config
+            self._obj._complete_pending_tasks()
+        self.assertFalse(task.done())
 
     def test_on_connection_failure_while_processing_reconnects(self) -> None:
         """#75 a terminal failure while processing triggers a reconnect."""
@@ -702,6 +753,15 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         p.reject(ctx, requeue=True)
 
         mocks.CHANNEL.basic_nack.assert_not_called()
+
+    def test_shutdown_connections_sets_stop_deadline(self) -> None:
+        """Shutdown does not wait forever for the broker to reply."""
+        p = self.mock_setup()
+        with mock.patch.object(p.ioloop, 'call_later') as call_later:
+            p.shutdown_connections()
+        call_later.assert_called_once_with(
+            p.config.shutdown_timeout, p.on_ready_to_stop
+        )
 
     def test_shutdown_connections_shuts_down_connecting(self) -> None:
         """#87 connections still connecting are also shut down."""

@@ -828,9 +828,17 @@ class Process(multiprocessing.Process, state.State):
         ]
         if pending:
             LOGGER.debug('Completing %i pending task(s)', len(pending))
-            self.ioloop.run_until_complete(
-                asyncio.gather(*pending, return_exceptions=True)
+            _done, stuck = self.ioloop.run_until_complete(
+                asyncio.wait(pending, timeout=self.config.shutdown_timeout)
             )
+            if stuck:
+                LOGGER.warning(
+                    'Abandoning %i task(s) not finished after %.1f seconds',
+                    len(stuck),
+                    self.config.shutdown_timeout,
+                )
+                for task in stuck:
+                    task.cancel()
 
     def send_exception_to_sentry(
         self,
@@ -980,11 +988,35 @@ class Process(multiprocessing.Process, state.State):
             # messages back to this process while it drains.
             for conn in self.connections.values():
                 conn.cancel_consume()
+            # Do not wait forever for a message that never finishes.
+            if self.ioloop:
+                self.ioloop.call_later(
+                    self.config.shutdown_timeout, self._on_drain_timeout
+                )
             if signum == signal.SIGTERM:
                 signal.siginterrupt(signal.SIGTERM, False)
             return
 
         # Stop consuming and close AMQP connections
+        self.shutdown_connections()
+
+    def _on_drain_timeout(self) -> None:
+        """Shut down when in-flight messages did not finish in time.
+
+        Cancel the tasks that are still running, so that they do not block
+        the exit. Their messages are not acked, so RabbitMQ redelivers them
+        when the channel closes.
+
+        """
+        if not self.is_waiting_to_shutdown:
+            return
+        LOGGER.warning(
+            '%i message(s) still in flight after %.1f seconds, shutting down',
+            len(self._in_flight),
+            self.config.shutdown_timeout,
+        )
+        for task in self._tasks:
+            task.cancel()
         self.shutdown_connections()
 
     def stop_consumer(self) -> None:

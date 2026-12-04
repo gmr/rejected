@@ -656,7 +656,7 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         ):
             cfg.return_value = config
             self._obj._complete_pending_tasks()
-        self.assertTrue(task.cancelling())
+        self.assertFalse(task.done())
 
     def test_on_connection_failure_while_processing_reconnects(self) -> None:
         """#75 a terminal failure while processing triggers a reconnect."""

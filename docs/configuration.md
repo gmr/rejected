@@ -15,7 +15,7 @@ The application section contains the following top-level options:
 |--------|-------------|---------|
 | `poll_interval` | How often to poll consumer processes for status (seconds) | `60.0` |
 | `sentry_dsn` | Global Sentry DSN for all consumers | |
-| `shutdown_timeout` | Time limit in seconds for each shutdown step. A consumer process waits this long for in-flight messages to finish, then for its connections to close, then for cleanup tasks such as an asynchronous `consumer.shutdown()`. Messages and tasks that are not done in time are cancelled. The master waits this long for consumer processes to exit before it kills them. Increase it if your consumer needs more time to finish or clean up. | `5.0` |
+| `shutdown_timeout` | Time limit in seconds for each shutdown step. A consumer process waits this long for in-flight messages to finish, then for its connections to close, then for cleanup tasks such as an asynchronous `consumer.shutdown()`. In-flight messages that are not done in time are cancelled. RabbitMQ redelivers them only when `ack` is `true`. Cleanup tasks that are not done in time are abandoned. The master waits this long for consumer processes to exit before it kills them. This master wait starts at the same time as the consumer steps, so a consumer step gets time only until the master kills the process. Increase it if your consumer needs more time to finish or clean up, but this does not give each step its full time. | `5.0` |
 | `schema_registry` | Avro schema registry configuration (see below) | |
 | `stats` | Metrics submission configuration | |
 | `Connections` | RabbitMQ connection definitions | |
@@ -122,7 +122,7 @@ Each consumer entry is a named object with the following attributes:
 | `connections` | Connections to use (see below) | |
 | `qty` | Number of consumer processes to run | `1` |
 | `queue` | RabbitMQ queue name to consume from (defaults to consumer name) | |
-| `ack` | Explicitly acknowledge messages (`no_ack = !ack`) | `true` |
+| `ack` | Explicitly acknowledge messages (`no_ack = !ack`). When `false`, RabbitMQ does not redeliver a message that is cancelled at shutdown (see `shutdown_timeout`), so that message is lost. | `true` |
 | `qos_prefetch` | QoS prefetch count (set > 1 for concurrent processing with `FunctionalConsumer`) | `1` |
 | `max_errors` | Errors within 60s before restarting the consumer | `5` |
 | `error_exchange` | Exchange to republish messages to on `ProcessingException` | |

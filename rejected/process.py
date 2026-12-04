@@ -828,6 +828,8 @@ class Process(multiprocessing.Process, state.State):
         ]
         if pending:
             LOGGER.debug('Completing %i pending task(s)', len(pending))
+            # The loop does not run again after this wait, so tasks that are
+            # not done are abandoned. Cancelling them would have no effect.
             _done, stuck = self.ioloop.run_until_complete(
                 asyncio.wait(pending, timeout=self.config.shutdown_timeout)
             )
@@ -837,8 +839,6 @@ class Process(multiprocessing.Process, state.State):
                     len(stuck),
                     self.config.shutdown_timeout,
                 )
-                for task in stuck:
-                    task.cancel()
 
     def send_exception_to_sentry(
         self,
@@ -1010,8 +1010,9 @@ class Process(multiprocessing.Process, state.State):
         """Shut down when in-flight messages did not finish in time.
 
         Cancel the tasks that are still running, so that they do not block
-        the exit. Their messages are not acked, so RabbitMQ redelivers them
-        when the channel closes.
+        the exit. Their messages are not acked. When ``ack`` is enabled,
+        RabbitMQ redelivers them when the channel closes. When ``ack`` is
+        disabled, RabbitMQ considers them delivered, so they are lost.
 
         """
         if not self.is_waiting_to_shutdown:

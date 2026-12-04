@@ -754,6 +754,15 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
 
         mocks.CHANNEL.basic_nack.assert_not_called()
 
+    def test_shutdown_connections_sets_stop_deadline(self) -> None:
+        """Shutdown does not wait forever for the broker to reply."""
+        p = self.mock_setup()
+        with mock.patch.object(p.ioloop, 'call_later') as call_later:
+            p.shutdown_connections()
+        call_later.assert_called_once_with(
+            p.config.shutdown_timeout, p.on_ready_to_stop
+        )
+
     def test_shutdown_connections_shuts_down_connecting(self) -> None:
         """#87 connections still connecting are also shut down."""
         p = self.mock_setup()

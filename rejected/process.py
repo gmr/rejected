@@ -956,6 +956,12 @@ class Process(multiprocessing.Process, state.State):
             # in-progress open blocks shutdown from ever completing.
             if conn.is_running or conn.is_connecting:
                 conn.shutdown()
+        # The loop stops when every connection reports that it is closed.
+        # Do not wait forever if the broker stops replying.
+        if self.ioloop:
+            self.ioloop.call_later(
+                self.config.shutdown_timeout, self.on_ready_to_stop
+            )
 
     def stop(
         self, signum: int | None = None, _unused: types.FrameType | None = None

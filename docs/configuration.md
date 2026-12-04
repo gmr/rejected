@@ -15,7 +15,7 @@ The application section contains the following top-level options:
 |--------|-------------|---------|
 | `poll_interval` | How often to poll consumer processes for status (seconds) | `60.0` |
 | `sentry_dsn` | Global Sentry DSN for all consumers | |
-| `shutdown_timeout` | How long a consumer process waits for in-flight messages to finish when it stops, and how long the master waits for it to exit before it is killed (seconds) | `5.0` |
+| `shutdown_timeout` | Time limit in seconds for each shutdown step. A consumer process waits this long for in-flight messages to finish, then for its connections to close, then for cleanup tasks such as an asynchronous `consumer.shutdown()`. Messages and tasks that are not done in time are cancelled. The master waits this long for consumer processes to exit before it kills them. Increase it if your consumer needs more time to finish or clean up. | `5.0` |
 | `schema_registry` | Avro schema registry configuration (see below) | |
 | `stats` | Metrics submission configuration | |
 | `Connections` | RabbitMQ connection definitions | |

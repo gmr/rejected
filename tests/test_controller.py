@@ -272,3 +272,45 @@ class ControllerReloadTests(unittest.TestCase):
     def test_reload_flag_cleared_each_iteration(self):
         self._run_with_reload()
         self.assertFalse(self.ctrl._reload_requested)
+
+    def test_reload_replaces_posthog_client(self):
+        mock_posthog = mock.Mock()
+        old_client, new_client = mock.Mock(), mock.Mock()
+        mock_posthog.Posthog.side_effect = [old_client, new_client]
+        root = rejected.controller.logging.getLogger()
+        handlers = root.handlers[:]
+        try:
+            with mock.patch('rejected.controller.posthog', mock_posthog):
+                self.ctrl = rejected.controller.Controller(
+                    _make_args(), _make_config(posthog_api_key='phc_a')
+                )
+                self._run_with_reload(
+                    new_cfg=_make_config(posthog_api_key='phc_b')
+                )
+            self.assertIs(self.ctrl._posthog_client, new_client)
+            old_client.shutdown.assert_called_once()
+            clients = [
+                h.client
+                for h in root.handlers
+                if isinstance(h, rejected.controller.log.PostHogHandler)
+            ]
+            self.assertEqual(clients, [new_client])
+        finally:
+            root.handlers[:] = handlers
+
+    def test_reload_without_key_disables_posthog(self):
+        mock_posthog = mock.Mock()
+        old_client = mock.Mock()
+        mock_posthog.Posthog.return_value = old_client
+        root = rejected.controller.logging.getLogger()
+        handlers = root.handlers[:]
+        try:
+            with mock.patch('rejected.controller.posthog', mock_posthog):
+                self.ctrl = rejected.controller.Controller(
+                    _make_args(), _make_config(posthog_api_key='phc_a')
+                )
+                self._run_with_reload(new_cfg=_make_config())
+            self.assertIsNone(self.ctrl._posthog_client)
+            old_client.shutdown.assert_called_once()
+        finally:
+            root.handlers[:] = handlers

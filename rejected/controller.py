@@ -57,13 +57,33 @@ class Controller:
             sentry_sdk.init(**init_kwargs)
             self._sentry_client = True
         self._posthog_client: typing.Any = None
-        if posthog and cfg.posthog_api_key:
+        self._setup_posthog()
+
+    def _setup_posthog(self) -> None:
+        """Make the PostHog client agree with the current configuration.
+
+        Remove the handler of the old client and shut the old client down,
+        then create a new client if the configuration has an API key.
+
+        """
+        old = self._posthog_client
+        if old:
+            root = logging.getLogger()
+            for handler in list(root.handlers):
+                if (
+                    isinstance(handler, log.PostHogHandler)
+                    and handler.client is old
+                ):
+                    root.removeHandler(handler)
+            old.shutdown()
+            self._posthog_client = None
+        if posthog and self.config.posthog_api_key:
             properties = {'rejected_version': __version__}
             if os.environ.get('ENVIRONMENT'):
                 properties['environment'] = os.environ['ENVIRONMENT']
             self._posthog_client = posthog.Posthog(
-                cfg.posthog_api_key,
-                host=cfg.posthog_host,
+                self.config.posthog_api_key,
+                host=self.config.posthog_host,
                 super_properties=properties,
             )
             log.PostHogHandler.install(self._posthog_client)
@@ -119,8 +139,7 @@ class Controller:
                 self.config = config_module.load(self.args.config)
                 if self.config.logging:
                     logging.config.dictConfig(self.config.logging)
-                    if self._posthog_client:
-                        log.PostHogHandler.install(self._posthog_client)
+                self._setup_posthog()
             except (FileNotFoundError, ValueError) as exc:
                 LOGGER.error(
                     'Failed to reload configuration: %s — restarting '

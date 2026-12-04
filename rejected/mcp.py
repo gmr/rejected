@@ -5,6 +5,7 @@ Master Control Program
 
 import collections
 import logging
+import math
 import multiprocessing
 import os
 import queue
@@ -47,7 +48,6 @@ class MasterControlProgram(state.State):
     """Master Control Program keeps track of and manages consumer processes."""
 
     DEFAULT_CONSUMER_QTY: typing.ClassVar[int] = 1
-    MAX_SHUTDOWN_WAIT: typing.ClassVar[int] = 10
     MAX_UNRESPONSIVE_COUNT: typing.ClassVar[int] = 3
     POLL_INTERVAL: typing.ClassVar[float] = 60.0
     POLL_RESULTS_INTERVAL: typing.ClassVar[float] = 3.0
@@ -108,6 +108,7 @@ class MasterControlProgram(state.State):
         self.max_messages: int | None = max_messages
         self.poll_interval: float = config.poll_interval
         LOGGER.debug('Set process poll interval to %.2f', self.poll_interval)
+        self.shutdown_timeout: float = config.shutdown_timeout
 
     def active_processes(
         self, use_cache: bool = True
@@ -810,8 +811,9 @@ class MasterControlProgram(state.State):
                 except OSError:
                     pass
 
-        # Wait for them to finish up to MAX_SHUTDOWN_WAIT
-        for iteration in range(0, self.MAX_SHUTDOWN_WAIT):
+        # Wait for them to finish up to shutdown_timeout seconds
+        max_wait = math.ceil(self.shutdown_timeout / 0.5)
+        for iteration in range(0, max_wait):
             processes = len(self.active_processes(False))
             if not processes:
                 break
@@ -820,7 +822,7 @@ class MasterControlProgram(state.State):
                 'Waiting on %i active processes to shut down (%i/%i)',
                 processes,
                 iteration,
-                self.MAX_SHUTDOWN_WAIT,
+                max_wait,
             )
             try:
                 time.sleep(0.5)

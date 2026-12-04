@@ -81,3 +81,15 @@ class FieldTableTests(unittest.TestCase):
     def test_non_str_key_rejected(self):
         with self.assertRaises(pydantic.ValidationError):
             _message({1: 'value'})
+
+
+class ConfigTests(unittest.TestCase):
+    def test_shutdown_timeout_must_be_positive(self):
+        with self.assertRaises(pydantic.ValidationError):
+            models.Config.model_validate({'shutdown_timeout': 0})
+
+    def test_shutdown_timeout_must_be_finite(self):
+        for value in (float('inf'), float('nan')):
+            with self.subTest(value=value):
+                with self.assertRaises(pydantic.ValidationError):
+                    models.Config.model_validate({'shutdown_timeout': value})

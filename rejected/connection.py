@@ -108,6 +108,17 @@ class Connection(state.State):
             except (AttributeError, pika.exceptions.ConnectionWrongStateError):
                 pass
 
+    def cancel_consume(self) -> None:
+        """Stop deliveries from RabbitMQ, but keep the channel open so that
+        in-flight messages can still publish, ack, and nack.
+
+        """
+        if not self.is_active or not self.channel:
+            return
+        LOGGER.debug('Connection %s is cancelling its consumer', self.name)
+        self.set_state(self.STATE_IDLE)
+        self.channel.basic_cancel(self.consumer_tag)
+
     def on_open(
         self, connection: asyncio_connection.AsyncioConnection
     ) -> None:

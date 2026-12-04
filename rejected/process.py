@@ -426,7 +426,9 @@ class Process(multiprocessing.Process, state.State):
                             self.queue_name, self.no_ack, self.qos_prefetch
                         )
                 self.set_state(self.STATE_IDLE)
-        elif self.connections[name].should_consume:
+        # is_running excludes Stop Requested, so a channel that reopens
+        # while the process drains does not consume again.
+        elif self.is_running and self.connections[name].should_consume:
             # A reconnecting connection became ready: re-issue its consume
             # rather than waiting on all connections to be idle again.
             self.connections[name].consume(
@@ -592,8 +594,7 @@ class Process(multiprocessing.Process, state.State):
             LOGGER.info(
                 'Reached max messages (%i), shutting down', self.max_messages
             )
-            self.shutdown_connections()
-            return
+            self.stop()
 
         # Transition state based on remaining in-flight messages
         if not self._in_flight:
@@ -620,7 +621,7 @@ class Process(multiprocessing.Process, state.State):
                 'Error threshold exceeded (%i), shutting down',
                 self._error_count,
             )
-            self.shutdown_connections()
+            self.stop()
 
     def on_ready_to_stop(self) -> None:
         """Invoked when the consumer is ready to stop."""
@@ -966,7 +967,7 @@ class Process(multiprocessing.Process, state.State):
             LOGGER.warning('Stop requested, consumer is already shutting down')
             return
         elif self.is_waiting_to_shutdown:
-            LOGGER.warning('Stop requested but already waiting to shut down')
+            LOGGER.debug('Stop requested but already waiting to shut down')
             return
 
         # If we are mid-processing, wait for in-flight messages to drain
@@ -975,6 +976,10 @@ class Process(multiprocessing.Process, state.State):
         if self.is_processing:
             LOGGER.info('Waiting for consumer to finish processing')
             self.set_state(self.STATE_STOP_REQUESTED)
+            # Stop new deliveries, so that RabbitMQ does not send requeued
+            # messages back to this process while it drains.
+            for conn in self.connections.values():
+                conn.cancel_consume()
             if signum == signal.SIGTERM:
                 signal.siginterrupt(signal.SIGTERM, False)
             return

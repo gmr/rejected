@@ -114,6 +114,9 @@ class Config(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(populate_by_name=True)
 
     poll_interval: float = 60.0
+    shutdown_timeout: float = pydantic.Field(
+        default=5.0, gt=0, allow_inf_nan=False
+    )
     schema_registry: SchemaRegistryConfig | None = None
     sentry_dsn: str | None = None
     stats: StatsConfig = pydantic.Field(default_factory=StatsConfig)

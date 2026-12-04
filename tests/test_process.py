@@ -4,6 +4,7 @@ import asyncio
 import copy
 import datetime
 import signal
+import time
 import typing
 import unittest
 from unittest import mock
@@ -537,6 +538,59 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
             with mock.patch.object(p, 'ack_message'):
                 p.on_processed(ctx)
         sc.assert_called_once()
+
+    def test_stop_while_processing_cancels_consume(self) -> None:
+        """stop() while processing stops deliveries but keeps channels
+        open for the in-flight messages.
+
+        """
+        p = self.mock_setup()
+        conn = mock.Mock(spec=connection_mod.Connection)
+        p.connections = {'c': conn}
+        p.state = p.STATE_PROCESSING
+        p.stop()
+        conn.cancel_consume.assert_called_once()
+        conn.shutdown.assert_not_called()
+
+    def test_max_messages_drains_in_flight(self) -> None:
+        """Reaching max_messages waits for other in-flight messages."""
+        p = self.mock_setup()
+        p._kwargs['max_messages'] = 1
+        p.state = p.STATE_PROCESSING
+        p._in_flight[('c', 1, 2)] = _make_ctx()
+        ctx = _make_ctx()
+        ctx.result = models.Result.MESSAGE_ACK
+        with mock.patch.object(p, 'shutdown_connections') as sc:
+            p.on_processed(ctx)
+            sc.assert_not_called()
+            self.assertEqual(p.state, p.STATE_STOP_REQUESTED)
+            p._in_flight.clear()
+            p.on_processed(ctx)
+            sc.assert_called_once()
+
+    def test_error_threshold_drains_in_flight(self) -> None:
+        """Too many errors waits for other in-flight messages."""
+        p = self.mock_setup()
+        p.state = p.STATE_PROCESSING
+        p._in_flight[('c', 1, 2)] = _make_ctx()
+        p._error_count = p.max_error_count
+        p.last_failure = time.time()
+        with mock.patch.object(p, 'shutdown_connections') as sc:
+            p._on_processing_error()
+            sc.assert_not_called()
+        self.assertEqual(p.state, p.STATE_STOP_REQUESTED)
+
+    def test_on_connection_ready_while_draining_does_not_consume(self) -> None:
+        """A channel reopened while draining does not consume again."""
+        p = self.mock_setup()
+        p.consumer = mock.Mock()
+        conn = mock.Mock(spec=connection_mod.Connection)
+        conn.should_consume = True
+        conn.channel = mock.Mock()
+        p.connections = {'c': conn}
+        p.state = p.STATE_STOP_REQUESTED
+        p.on_connection_ready('c')
+        conn.consume.assert_not_called()
 
     def test_complete_pending_tasks_runs_them(self) -> None:
         """#72 shutdown-scheduled tasks are run to completion."""

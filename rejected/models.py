@@ -103,6 +103,9 @@ class ConsumerConfig(pydantic.BaseModel):
     sentry_dsn: str | None = None
     posthog_api_key: str | None = None
     posthog_host: str | None = None
+    posthog_properties: dict[str, typing.Any] = pydantic.Field(
+        default_factory=dict
+    )
     drop_exchange: str | None = None
     drop_invalid_messages: bool | None = None
     message_type: str | None = None
@@ -123,6 +126,9 @@ class Config(pydantic.BaseModel):
     sentry_dsn: str | None = None
     posthog_api_key: str | None = None
     posthog_host: str | None = None
+    posthog_properties: dict[str, typing.Any] = pydantic.Field(
+        default_factory=dict
+    )
     stats: StatsConfig = pydantic.Field(default_factory=StatsConfig)
     connections: dict[str, ConnectionConfig] = pydantic.Field(
         default_factory=dict, alias='Connections'

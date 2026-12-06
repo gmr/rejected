@@ -36,6 +36,36 @@ class ControllerInitTests(unittest.TestCase):
         self.assertFalse(ctrl._sentry_client)
         self.assertIsNone(ctrl._posthog_client)
 
+    def test_posthog_properties_from_config(self):
+        mock_posthog = mock.Mock()
+        root = rejected.controller.logging.getLogger()
+        handlers = root.handlers[:]
+        try:
+            with (
+                mock.patch('rejected.controller.posthog', mock_posthog),
+                mock.patch.dict('os.environ', {}, clear=True),
+            ):
+                rejected.controller.Controller(
+                    _make_args(),
+                    _make_config(
+                        posthog_api_key='phc_a',
+                        posthog_properties={
+                            'team': 'platform',
+                            'rejected_version': 'ignored',
+                        },
+                    ),
+                )
+        finally:
+            root.handlers[:] = handlers
+        mock_posthog.Posthog.assert_called_once_with(
+            'phc_a',
+            host=None,
+            super_properties={
+                'team': 'platform',
+                'rejected_version': rejected.controller.__version__,
+            },
+        )
+
     def test_stores_args_and_config(self):
         args = _make_args()
         cfg = _make_config()

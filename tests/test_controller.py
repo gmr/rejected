@@ -52,6 +52,7 @@ class ControllerInitTests(unittest.TestCase):
                         posthog_properties={
                             'team': 'platform',
                             'rejected_version': 'ignored',
+                            'environment': 'ignored',
                         },
                     ),
                 )

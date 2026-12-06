@@ -13,6 +13,22 @@ from . import measurement as measurement_mod
 
 # Configuration models
 
+# PostHog property names that rejected sets. Custom properties with these
+# names are removed, so the configuration cannot change the source of an
+# event.
+_POSTHOG_RESERVED = frozenset(
+    {'consumer_name', 'consumer_version', 'environment', 'rejected_version'}
+)
+
+
+def _drop_reserved(value: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    return {k: v for k, v in value.items() if k not in _POSTHOG_RESERVED}
+
+
+PostHogProperties = typing.Annotated[
+    dict[str, typing.Any], pydantic.AfterValidator(_drop_reserved)
+]
+
 
 def _statsd_port() -> int:
     """Return the STATSD_PORT env value, falling back to 8125 when it is
@@ -103,7 +119,7 @@ class ConsumerConfig(pydantic.BaseModel):
     sentry_dsn: str | None = None
     posthog_api_key: str | None = None
     posthog_host: str | None = None
-    posthog_properties: dict[str, typing.Any] = pydantic.Field(
+    posthog_properties: PostHogProperties = pydantic.Field(
         default_factory=dict
     )
     drop_exchange: str | None = None
@@ -126,7 +142,7 @@ class Config(pydantic.BaseModel):
     sentry_dsn: str | None = None
     posthog_api_key: str | None = None
     posthog_host: str | None = None
-    posthog_properties: dict[str, typing.Any] = pydantic.Field(
+    posthog_properties: PostHogProperties = pydantic.Field(
         default_factory=dict
     )
     stats: StatsConfig = pydantic.Field(default_factory=StatsConfig)

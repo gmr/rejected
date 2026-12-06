@@ -822,7 +822,11 @@ class PostHogTests(unittest.TestCase):
         raw['posthog_api_key'] = 'global'
         raw['posthog_host'] = 'https://global'
         raw['Consumers']['MockConsumer']['posthog_api_key'] = 'consumer'
-        raw['posthog_properties'] = {'team': 'global', 'service': 'svc'}
+        raw['posthog_properties'] = {
+            'team': 'global',
+            'service': 'svc',
+            'consumer_version': 'ignored',
+        }
         raw['Consumers']['MockConsumer']['posthog_properties'] = {
             'team': 'consumer',
             'consumer_name': 'ignored',

@@ -979,6 +979,8 @@ class Process(multiprocessing.Process, state.State):
         client = None
         if posthog and api_key:
             properties = {
+                **cfg.posthog_properties,
+                **self.consumer_config.posthog_properties,
                 'consumer_name': self.consumer_name,
                 'rejected_version': __version__,
             }

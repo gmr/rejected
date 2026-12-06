@@ -822,6 +822,15 @@ class PostHogTests(unittest.TestCase):
         raw['posthog_api_key'] = 'global'
         raw['posthog_host'] = 'https://global'
         raw['Consumers']['MockConsumer']['posthog_api_key'] = 'consumer'
+        raw['posthog_properties'] = {
+            'team': 'global',
+            'service': 'svc',
+            'consumer_version': 'ignored',
+        }
+        raw['Consumers']['MockConsumer']['posthog_properties'] = {
+            'team': 'consumer',
+            'consumer_name': 'ignored',
+        }
         obj = self.new_process(raw)
         with (
             mock.patch.object(process, 'posthog') as posthog,
@@ -835,6 +844,8 @@ class PostHogTests(unittest.TestCase):
             'consumer',
             host='https://global',
             super_properties={
+                'team': 'consumer',
+                'service': 'svc',
                 'consumer_name': 'MockConsumer',
                 'rejected_version': __version__,
                 'environment': 'test',

@@ -68,7 +68,10 @@ class Controller:
         """
         old, self._posthog_client = self._posthog_client, None
         if posthog and self.config.posthog_api_key:
-            properties = {'rejected_version': __version__}
+            properties = {
+                **self.config.posthog_properties,
+                'rejected_version': __version__,
+            }
             if os.environ.get('ENVIRONMENT'):
                 properties['environment'] = os.environ['ENVIRONMENT']
             self._posthog_client = posthog.Posthog(

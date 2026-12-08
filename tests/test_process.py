@@ -325,6 +325,48 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
 
         mocks.CHANNEL.basic_nack.assert_called_once()
 
+    async def test_invoke_consumer_counts_initialize_error(self) -> None:
+        """#130 an initialize() error requeues and counts as an error."""
+
+        class C(consumer.Consumer):
+            async def initialize(self) -> None:
+                raise exceptions.ConsumerException('boom')
+
+        p = self.mock_setup()
+        p.consumer = C(config_module.Settings({}), p)
+        p.state = p.STATE_IDLE
+        ctx = _make_ctx()
+        mocks.CHANNEL.basic_nack = mock.Mock()
+
+        await p.invoke_consumer(ctx)
+
+        self.assertEqual(ctx.result, models.Result.CONSUMER_EXCEPTION)
+        mocks.CHANNEL.basic_nack.assert_called_once_with(
+            delivery_tag=1, requeue=True
+        )
+        self.assertEqual(p._error_count, 1)
+
+    async def test_invoke_consumer_counts_initialize_exception(self) -> None:
+        """#130 an unhandled initialize() exception counts as an error."""
+
+        class C(consumer.FunctionalConsumer):
+            async def initialize(self) -> None:
+                raise RuntimeError('boom')
+
+        p = self.mock_setup()
+        p.consumer = C(config_module.Settings({}), p)
+        p.state = p.STATE_IDLE
+        ctx = _make_ctx()
+        mocks.CHANNEL.basic_nack = mock.Mock()
+
+        await p.invoke_consumer(ctx)
+
+        self.assertEqual(ctx.result, models.Result.UNHANDLED_EXCEPTION)
+        mocks.CHANNEL.basic_nack.assert_called_once_with(
+            delivery_tag=1, requeue=True
+        )
+        self.assertEqual(p._error_count, 1)
+
     async def test_invoke_consumer_shutdown_requeues(self) -> None:
         p = self.mock_setup()
         p.state = p.STATE_SHUTTING_DOWN

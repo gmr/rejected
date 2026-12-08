@@ -129,7 +129,10 @@ class _Consumer:
         The result is stored on ``ctx.result``.
 
         """
-        await self._ensure_initialized()
+        result = await self._handle_execution(ctx, self._ensure_initialized)
+        if result is not models.Result.MESSAGE_ACK:
+            ctx.result = result
+            return
 
         result = self._pre_execute(ctx)
         if result is not None:
@@ -595,7 +598,10 @@ class Consumer(_Consumer):
         can not clobber it while the first is still processing.
 
         """
-        await self._ensure_initialized()
+        result = await self._handle_execution(ctx, self._ensure_initialized)
+        if result is not models.Result.MESSAGE_ACK:
+            ctx.result = result
+            return
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:

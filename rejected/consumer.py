@@ -129,8 +129,8 @@ class _Consumer:
         The result is stored on ``ctx.result``.
 
         """
-        result = await self._handle_execution(ctx, self._ensure_initialized)
-        if result is not models.Result.MESSAGE_ACK:
+        result = await self._initialize(ctx)
+        if result is not None:
             ctx.result = result
             return
 
@@ -140,6 +140,25 @@ class _Consumer:
             return
 
         ctx.result = await self._run_consumer(ctx)
+
+    async def _initialize(
+        self, ctx: models.ProcessingContext
+    ) -> models.Result | None:
+        async def ensure_initialized() -> None:
+            try:
+                await self._ensure_initialized()
+            except (
+                exceptions.MessageException,
+                exceptions.ProcessingException,
+            ) as error:
+                raise exceptions.ConsumerException(
+                    str(error), metric=error.metric
+                ) from error
+
+        result = await self._handle_execution(ctx, ensure_initialized)
+        if result is models.Result.MESSAGE_ACK:
+            return None
+        return result
 
     async def _ensure_initialized(self) -> None:
         """Run :meth:`initialize` exactly once, even when multiple messages
@@ -598,8 +617,8 @@ class Consumer(_Consumer):
         can not clobber it while the first is still processing.
 
         """
-        result = await self._handle_execution(ctx, self._ensure_initialized)
-        if result is not models.Result.MESSAGE_ACK:
+        result = await self._initialize(ctx)
+        if result is not None:
             ctx.result = result
             return
         if self._lock is None:

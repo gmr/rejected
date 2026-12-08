@@ -445,6 +445,39 @@ class InitializeErrorTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(calls, [])
 
+    async def test_message_exception_from_initialize(self):
+        """#130 a MessageException from initialize() requeues the message."""
+
+        class C(consumer.Consumer):
+            async def initialize(self):
+                raise exceptions.MessageException('boom', metric='init')
+
+        obj = C(config_module.Settings({}), None)
+        ctx = _make_ctx()
+        await obj.execute(ctx)
+        self.assertEqual(ctx.result, models.Result.CONSUMER_EXCEPTION)
+        self.assertEqual(
+            ctx.measurement.tags['exception'], 'ConsumerException'
+        )
+        self.assertEqual(ctx.measurement.tags['error'], 'init')
+
+    async def test_processing_exception_from_initialize(self):
+        """#130 a ProcessingException from initialize() is not republished."""
+
+        class C(consumer.FunctionalConsumer):
+            async def initialize(self):
+                raise exceptions.ProcessingException('boom', metric='init')
+
+        obj = C(config_module.Settings({}), None)
+        ctx = _make_ctx()
+        await obj.execute(ctx)
+        self.assertEqual(ctx.result, models.Result.CONSUMER_EXCEPTION)
+        self.assertEqual(
+            ctx.measurement.tags['exception'], 'ConsumerException'
+        )
+        self.assertEqual(ctx.measurement.tags['error'], 'init')
+        ctx.channel.basic_publish.assert_not_called()
+
     async def test_initialize_retried_after_error(self):
         """#130 initialize() runs again on the next message after an error."""
         calls: list[str] = []

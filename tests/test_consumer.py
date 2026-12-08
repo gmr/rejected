@@ -478,6 +478,18 @@ class InitializeErrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.measurement.tags['error'], 'init')
         ctx.channel.basic_publish.assert_not_called()
 
+    async def test_initialize_exception_with_brace_argument(self):
+        """#130 an initialize() exception is not formatted twice."""
+
+        class C(consumer.Consumer):
+            async def initialize(self):
+                raise exceptions.MessageException('bad response: {}', '{')
+
+        obj = C(config_module.Settings({}), None)
+        ctx = _make_ctx()
+        await obj.execute(ctx)
+        self.assertEqual(ctx.result, models.Result.CONSUMER_EXCEPTION)
+
     async def test_initialize_retried_after_error(self):
         """#130 initialize() runs again on the next message after an error."""
         calls: list[str] = []

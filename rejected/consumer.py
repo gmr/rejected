@@ -152,7 +152,10 @@ class _Consumer:
                 exceptions.ProcessingException,
             ) as error:
                 raise exceptions.ConsumerException(
-                    str(error), metric=error.metric
+                    error.value,
+                    *error.args,
+                    metric=error.metric,
+                    **error.kwargs,
                 ) from error
 
         result = await self._handle_execution(ctx, ensure_initialized)

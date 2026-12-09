@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from rejected import config as config_module
-from rejected import mcp
+from rejected import mcp, process
 
 from . import test_state
 
@@ -214,3 +214,39 @@ class ShutdownTimeoutTests(MCPTestCase):
             self._obj.stop_processes()
         self.assertEqual(sleep.call_count, 60)
         kill.assert_called_once()
+
+
+class InitializeErrorTests(MCPTestCase):
+    """The MCP shuts down after max_errors initialize() failures."""
+
+    def setUp(self):
+        super().setUp()
+        self._obj.consumers['foo'] = mcp.Consumer(0, {}, 1, 'foo')
+        self._obj.consumer_cfg = {'foo': mock.Mock(max_errors=2)}
+
+    def _remove_dead_child(self, exitcode):
+        child = mock.Mock(pid=1, exitcode=exitcode)
+        child.is_alive.return_value = False
+        self._obj.consumers['foo'].processes['foo-1'] = child
+        self._obj.remove_consumer_process('foo', 'foo-1')
+
+    def test_shuts_down_at_max_errors(self):
+        self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self.assertFalse(self._obj.stop_requested)
+        self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self.assertTrue(self._obj.stop_requested)
+
+    def test_other_exit_codes_are_not_counted(self):
+        self._remove_dead_child(0)
+        self._remove_dead_child(1)
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)
+        self.assertFalse(self._obj.stop_requested)
+
+    @mock.patch('rejected.mcp.prometheus')
+    def test_reported_stats_reset_the_count(self, _prometheus):
+        self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self._obj.poll_data = {'timestamp': 0}
+        self._obj.collect_results(
+            {'consumer_name': 'foo', 'name': 'foo-2', 'counts': {}}
+        )
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)

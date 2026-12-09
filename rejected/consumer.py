@@ -84,8 +84,6 @@ class _Consumer:
         )
         self._process = process
         self._settings = settings
-        self._initialized = False
-        self._init_lock: asyncio.Lock | None = None
 
         self._logger = logging.getLogger(
             settings.get('_import_module', __name__)
@@ -97,7 +95,7 @@ class _Consumer:
     # --- Lifecycle hooks (override in subclasses) ---
 
     async def initialize(self) -> None:
-        """Called once before the first message is processed."""
+        """Called once when the process starts, before it connects."""
         pass
 
     async def shutdown(self) -> None:
@@ -123,59 +121,18 @@ class _Consumer:
     async def execute(self, ctx: models.ProcessingContext) -> None:
         """Entry point called by the process for each message.
 
-        Handles initialization, pre-validation, then delegates to
+        Handles pre-validation, then delegates to
         :meth:`_run_consumer` which subclasses override.
 
         The result is stored on ``ctx.result``.
 
         """
-        result = await self._initialize(ctx)
-        if result is not None:
-            ctx.result = result
-            return
-
         result = self._pre_execute(ctx)
         if result is not None:
             ctx.result = result
             return
 
         ctx.result = await self._run_consumer(ctx)
-
-    async def _initialize(
-        self, ctx: models.ProcessingContext
-    ) -> models.Result | None:
-        async def ensure_initialized() -> None:
-            try:
-                await self._ensure_initialized()
-            except (
-                exceptions.MessageException,
-                exceptions.ProcessingException,
-            ) as error:
-                raise exceptions.ConsumerException(
-                    error.value,
-                    *error.args,
-                    metric=error.metric,
-                    **error.kwargs,
-                ) from error
-
-        result = await self._handle_execution(ctx, ensure_initialized)
-        if result is models.Result.MESSAGE_ACK:
-            return None
-        return result
-
-    async def _ensure_initialized(self) -> None:
-        """Run :meth:`initialize` exactly once, even when multiple messages
-        are processed concurrently.
-
-        """
-        if self._initialized:
-            return
-        if self._init_lock is None:
-            self._init_lock = asyncio.Lock()
-        async with self._init_lock:
-            if not self._initialized:
-                await self.initialize()
-                self._initialized = True
 
     def _pre_execute(
         self, ctx: models.ProcessingContext
@@ -620,10 +577,6 @@ class Consumer(_Consumer):
         can not clobber it while the first is still processing.
 
         """
-        result = await self._initialize(ctx)
-        if result is not None:
-            ctx.result = result
-            return
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:

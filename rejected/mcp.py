@@ -42,6 +42,9 @@ class Consumer:
         self.processes = processes
         self.qty = qty
         self.queue = queue
+        # initialize() failures since a process of this consumer last
+        # reported stats
+        self.initialize_errors = 0
 
 
 class MasterControlProgram(state.State):
@@ -136,6 +139,11 @@ class MasterControlProgram(state.State):
                     dead_processes.append((consumer, name))
                     continue
                 elif int(child.pid) == os.getpid():
+                    continue
+                # Reap an exited child here, not with psutil in is_dead(),
+                # so remove_consumer_process() can read its exit code
+                if child.exitcode is not None:
+                    dead_processes.append((consumer, name))
                     continue
                 try:
                     proc = psutil.Process(child.pid)
@@ -264,6 +272,10 @@ class MasterControlProgram(state.State):
         if consumer_name not in self.last_poll_results:
             self.last_poll_results[consumer_name] = {}
         self.last_poll_results[consumer_name][process_name] = data_values
+
+        # A process that reports stats has passed initialize()
+        if consumer_name in self.consumers:
+            self.consumers[consumer_name].initialize_errors = 0
 
         # Calculate the stats
         self.stats = self.calculate_stats(self.last_poll_results)
@@ -471,6 +483,27 @@ class MasterControlProgram(state.State):
         self.consumers[name].last_proc_num += 1
         return self.consumers[name].last_proc_num
 
+    def on_initialize_error(self, consumer: str) -> None:
+        """Count an initialize() failure of a consumer process. Shut down
+        the daemon when the count reaches the consumer's max_errors.
+
+        """
+        self.consumers[consumer].initialize_errors += 1
+        errors = self.consumers[consumer].initialize_errors
+        max_errors = self.consumer_cfg[consumer].max_errors
+        if errors < max_errors:
+            LOGGER.warning(
+                '%s initialize() failed (%i/%i), will respawn',
+                consumer,
+                errors,
+                max_errors,
+            )
+            return
+        LOGGER.critical(
+            '%s initialize() failed %i times, shutting down', consumer, errors
+        )
+        self.stop_requested = True
+
     def on_sigchld(
         self, _signum: int, _unused_frame: types.FrameType | None
     ) -> None:
@@ -675,6 +708,8 @@ class MasterControlProgram(state.State):
                         child.terminate()
                     except OSError:
                         pass
+                elif child.exitcode == process.Process.EXIT_INITIALIZE_ERROR:
+                    self.on_initialize_error(consumer)
             try:
                 del self.consumers[consumer].processes[name]
             except KeyError:

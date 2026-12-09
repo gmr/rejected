@@ -65,6 +65,8 @@ The primary base classes for building message consumers.
 
 ::: rejected.exceptions.ConsumerException
 
+::: rejected.exceptions.InitializationError
+
 ::: rejected.exceptions.MessageException
 
 ::: rejected.exceptions.ProcessingException

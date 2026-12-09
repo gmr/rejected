@@ -32,7 +32,7 @@ BODY = '{"qux": true, "foo": "bar", "baz": 1}'
 class MockConsumer:
     def __init__(self, configuration, process):
         """Creates a new instance of a Mock Consumer class. To perform
-        initialization tasks, extend Consumer._initialize
+        initialization tasks, override Consumer.initialize
         :param dict configuration: The configuration from rejected
         """
         # Carry the configuration for use elsewhere

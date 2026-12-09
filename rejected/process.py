@@ -13,6 +13,7 @@ import multiprocessing
 import os
 import profile
 import signal
+import sys
 import time
 import types
 import typing
@@ -37,6 +38,7 @@ from . import (
     __version__,
     codecs,
     connection,
+    exceptions,
     log,
     measurement,
     models,
@@ -82,6 +84,9 @@ class Process(multiprocessing.Process, state.State):
     PROCESSING_EXCEPTION: typing.ClassVar[str] = 'processing_exception'
     UNHANDLED_EXCEPTION: typing.ClassVar[str] = 'unhandled_exception'
 
+    # Exit code that tells the MCP that the consumer's initialize() failed
+    EXIT_INITIALIZE_ERROR: typing.ClassVar[int] = 3
+
     QOS_PREFETCH_COUNT: typing.ClassVar[int] = 1
     MAX_ERROR_COUNT: typing.ClassVar[int] = 5
     MAX_ERROR_WINDOW: typing.ClassVar[int] = 60
@@ -111,6 +116,7 @@ class Process(multiprocessing.Process, state.State):
         )
         self.connections: dict[str, connection.Connection] = {}
         self.consumer: typing.Any = None
+        self.initialize_failed: bool = False
         self.consumer_version: str | None = None
 
         self.codec: codecs.Codec | None = None
@@ -701,6 +707,27 @@ class Process(multiprocessing.Process, state.State):
         LOGGER.critical('Could not start %s: %s', self.consumer_name, error)
         self.set_state(self.STATE_STOPPED)
 
+    def on_initialize_error(self, error: Exception) -> None:
+        """Report an exception from the consumer's initialize() to Sentry
+        and PostHog, then stop the process.
+
+        """
+        message = f'{self.consumer_name} initialize() failed: {error!r}'
+        try:
+            raise exceptions.InitializationError(message) from error
+        except exceptions.InitializationError:
+            exc_info = sys.exc_info()
+        # Report to PostHog before logging: the PostHog log handler then
+        # skips the exception, so it is not sent two times.
+        self.send_exception_to_posthog(exc_info)
+        LOGGER.error(message, exc_info=exc_info)
+        self.send_exception_to_sentry(exc_info)
+        if self.sentry_client and sentry_sdk:
+            # The child exits with os._exit, which skips the Sentry flush
+            sentry_sdk.flush()
+        self.initialize_failed = True
+        self.on_startup_error(message)
+
     def reject(
         self, ctx: models.ProcessingContext, requeue: bool = True
     ) -> None:
@@ -794,6 +821,8 @@ class Process(multiprocessing.Process, state.State):
         LOGGER.debug(
             'Exiting %s (%i, %i)', self.name, os.getpid(), os.getppid()
         )
+        if self.initialize_failed:
+            sys.exit(self.EXIT_INITIALIZE_ERROR)
 
     def _run(self) -> None:
         """Run method that can be profiled"""
@@ -809,11 +838,6 @@ class Process(multiprocessing.Process, state.State):
                 f'Failed to import the Python module for {self.consumer_name}'
             )
             return
-
-        self.sentry_client = self.setup_sentry(
-            self._kwargs['config'], self.consumer_name
-        )
-        self.posthog_client = self.setup_posthog(self._kwargs['config'])
 
         try:
             if not self.is_stopped:
@@ -933,6 +957,19 @@ class Process(multiprocessing.Process, state.State):
                     self.consumer_config.consumer or 'unconfigured consumer'
                 )
             )
+
+        # Set up error reporting first, so initialize() errors are reported
+        self.sentry_client = self.setup_sentry(
+            self._kwargs['config'], self.consumer_name
+        )
+        self.posthog_client = self.setup_posthog(self._kwargs['config'])
+
+        if self.ioloop is None:
+            raise RuntimeError('setup() requires the event loop to exist')
+        try:
+            self.ioloop.run_until_complete(self.consumer.initialize())
+        except Exception as error:  # noqa: BLE001 - any error stops startup
+            return self.on_initialize_error(error)
 
         self.codec = codecs.Codec(self.config.schema_registry)
         self.setup_instrumentation()

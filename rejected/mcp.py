@@ -683,13 +683,12 @@ class MasterControlProgram(state.State):
 
         """
         my_pid = os.getpid()
+        # Remove the entry before the stats, so a nested SIGCHLD pass does
+        # not see this child and count its exit two times, or count a child
+        # with no stats as an init failure
+        child = self.consumers[consumer].processes.pop(name, None)
         self.retire_poll_results(consumer, name)
-        if name in self.consumers[consumer].processes.keys():
-            # Remove the entry first, so a nested SIGCHLD pass does not
-            # see this child and count its exit two times
-            child = self.consumers[consumer].processes.pop(name, None)
-            if child is None:
-                return
+        if child is not None:
             if init_failed:
                 self.on_initialize_error(consumer)
             try:

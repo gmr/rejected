@@ -294,6 +294,21 @@ class UnresponsiveInitializeTests(MCPTestCase):
         kill.assert_called_once()
         self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)
 
+    def test_entry_removed_before_stats_retired(self, _process, _kill):
+        """A nested scan during retire must not find a child with stats."""
+        self._obj.last_poll_results['foo'] = {'foo-1': {'counts': {}}}
+        original = self._obj.retire_poll_results
+
+        def nested(consumer, name):
+            original(consumer, name)
+            self._obj.active_processes(use_cache=False)
+
+        with mock.patch.object(
+            self._obj, 'retire_poll_results', side_effect=nested
+        ):
+            self._kill()
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)
+
     def test_kill_counts_once_with_init_exit_code(self, _process, _kill):
         self._kill(False, process.Process.EXIT_INITIALIZE_ERROR)
         self.assertEqual(self._obj.consumers['foo'].initialize_errors, 1)

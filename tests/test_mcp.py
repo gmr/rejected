@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from rejected import config as config_module
-from rejected import mcp
+from rejected import mcp, process
 
 from . import test_state
 
@@ -214,3 +214,107 @@ class ShutdownTimeoutTests(MCPTestCase):
             self._obj.stop_processes()
         self.assertEqual(sleep.call_count, 60)
         kill.assert_called_once()
+
+
+class InitializeErrorTests(MCPTestCase):
+    """The MCP shuts down after max_errors initialize() failures."""
+
+    def setUp(self):
+        super().setUp()
+        self._obj.consumers['foo'] = mcp.Consumer(0, {}, 1, 'foo')
+        self._obj.consumer_cfg = {'foo': mock.Mock(max_errors=2)}
+
+    def _remove_dead_child(self, exitcode):
+        child = mock.Mock(pid=1, exitcode=exitcode)
+        child.is_alive.return_value = False
+        self._obj.consumers['foo'].processes['foo-1'] = child
+        self._obj.remove_consumer_process('foo', 'foo-1')
+
+    def test_shuts_down_at_max_errors(self):
+        self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self.assertFalse(self._obj.stop_requested)
+        self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self.assertTrue(self._obj.stop_requested)
+
+    def test_nested_removal_counts_child_once(self):
+        """A SIGCHLD pass inside the report must not count the child."""
+        original = self._obj.on_initialize_error
+
+        def nested(consumer):
+            self._obj.remove_consumer_process('foo', 'foo-1')
+            original(consumer)
+
+        with mock.patch.object(
+            self._obj, 'on_initialize_error', side_effect=nested
+        ):
+            self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 1)
+
+    def test_other_exit_codes_are_not_counted(self):
+        self._remove_dead_child(0)
+        self._remove_dead_child(1)
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)
+        self.assertFalse(self._obj.stop_requested)
+
+    @mock.patch('rejected.mcp.prometheus')
+    def test_reported_stats_reset_the_count(self, _prometheus):
+        self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self._obj.poll_data = {'timestamp': 0}
+        self._obj.collect_results(
+            {'consumer_name': 'foo', 'name': 'foo-2', 'counts': {}}
+        )
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)
+
+
+@mock.patch('rejected.mcp.os.kill')
+@mock.patch('rejected.mcp.psutil.Process')
+class UnresponsiveInitializeTests(MCPTestCase):
+    """A watchdog kill of a process in initialize() is an init failure."""
+
+    def setUp(self):
+        super().setUp()
+        self._obj.consumers['foo'] = mcp.Consumer(0, {}, 1, 'foo')
+        self._obj.consumer_cfg = {'foo': mock.Mock(max_errors=2)}
+        self._obj.unresponsive['foo-1'] = self._obj.MAX_UNRESPONSIVE_COUNT
+
+    def _kill(self, alive=True, exitcode=None):
+        child = mock.Mock(pid=12345, exitcode=exitcode)
+        child.is_alive.return_value = alive
+        self._obj.consumers['foo'].processes['foo-1'] = child
+        self._obj.active_processes(use_cache=False)
+
+    def test_kill_without_stats_counts(self, _process, kill):
+        self._kill()
+        kill.assert_called_once()
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 1)
+
+    def test_kill_with_stats_does_not_count(self, _process, kill):
+        self._obj.last_poll_results['foo'] = {'foo-1': {'counts': {}}}
+        self._kill()
+        kill.assert_called_once()
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)
+
+    def test_entry_removed_before_stats_retired(self, _process, _kill):
+        """A nested scan during retire must not find a child with stats."""
+        self._obj.last_poll_results['foo'] = {'foo-1': {'counts': {}}}
+        original = self._obj.retire_poll_results
+
+        def nested(consumer, name):
+            original(consumer, name)
+            self._obj.active_processes(use_cache=False)
+
+        with mock.patch.object(
+            self._obj, 'retire_poll_results', side_effect=nested
+        ):
+            self._kill()
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 0)
+
+    def test_kill_counts_once_with_init_exit_code(self, _process, _kill):
+        self._kill(False, process.Process.EXIT_INITIALIZE_ERROR)
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 1)
+
+    def test_kills_shut_down_at_max_errors(self, _process, _kill):
+        self._kill()
+        self.assertFalse(self._obj.stop_requested)
+        self._kill()
+        self.assertTrue(self._obj.stop_requested)

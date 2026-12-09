@@ -209,16 +209,31 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self,
         new_process: process.Process | None = None,
         side_effect: typing.Any = None,
+        initialize: mock.AsyncMock | None = None,
     ) -> process.Process:
+        """Pass initialize to run it as the consumer's initialize(). Only
+        sync tests can pass it: async tests already run inside a loop.
+
+        """
+        handle = (
+            mock.Mock(return_value=mock.Mock(initialize=initialize))
+            if initialize
+            else mock.Mock
+        )
         with mock.patch('signal.signal', side_effect=side_effect):
             with mock.patch(
-                'rejected.utils.import_consumer',
-                return_value=(mock.Mock, None),
+                'rejected.utils.import_consumer', return_value=(handle, None)
             ):
                 if not new_process:
                     new_process = self.new_process(self.mock_args)
                     self.attach_ioloop(new_process)
-                    new_process.setup()
+                    if initialize:
+                        new_process.setup()
+                    else:
+                        with mock.patch.object(
+                            new_process.ioloop, 'run_until_complete'
+                        ):
+                            new_process.setup()
                 return new_process
 
     def attach_ioloop(self, p: process.Process) -> None:
@@ -266,6 +281,68 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self.assertEqual(
             p.max_error_count,
             _CONFIG_RAW['Consumers']['MockConsumer']['max_errors'],
+        )
+
+    def test_setup_initializes_consumer_once(self) -> None:
+        initialize = mock.AsyncMock()
+        p = self.mock_setup(initialize=initialize)
+        initialize.assert_awaited_once_with()
+        self.assertFalse(p.is_stopped)
+        self.assertTrue(p.connections)
+
+    def test_setup_ignores_sigprof_during_initialize(self) -> None:
+        handlers = []
+
+        async def initialize() -> None:
+            handlers.append(signal.getsignal(signal.SIGPROF))
+
+        previous = signal.getsignal(signal.SIGPROF)
+        self.addCleanup(signal.signal, signal.SIGPROF, previous)
+        handle = mock.Mock(
+            return_value=mock.Mock(initialize=mock.AsyncMock(wraps=initialize))
+        )
+        with mock.patch(
+            'rejected.utils.import_consumer', return_value=(handle, None)
+        ):
+            p = self.new_process(self.mock_args)
+            self.attach_ioloop(p)
+            with mock.patch.object(p, 'setup_sighandlers'):
+                p.setup()
+        self.assertEqual(handlers, [signal.SIG_IGN])
+
+    def test_setup_stops_when_initialize_fails(self) -> None:
+        with (
+            mock.patch.object(
+                process.Process, 'send_exception_to_sentry'
+            ) as sentry,
+            mock.patch.object(
+                process.Process, 'send_exception_to_posthog'
+            ) as posthog,
+        ):
+            p = self.mock_setup(
+                initialize=mock.AsyncMock(side_effect=RuntimeError('boom'))
+            )
+        self.assertTrue(p.is_stopped)
+        self.assertTrue(p.initialize_failed)
+        self.assertFalse(p.connections)
+        for reporter in (sentry, posthog):
+            exc_info = reporter.call_args.args[0]
+            self.assertIsInstance(exc_info[1], exceptions.InitializationError)
+            self.assertIsInstance(exc_info[1].__cause__, RuntimeError)
+
+    def test_run_exits_with_code_after_initialize_error(self) -> None:
+        p = self.new_process(self.mock_args)
+        p.initialize_failed = True
+        with (
+            mock.patch.object(p, '_run'),
+            mock.patch.object(
+                process.Process, 'profile_file', new=None, create=True
+            ),
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                p.run()
+        self.assertEqual(
+            raised.exception.code, process.Process.EXIT_INITIALIZE_ERROR
         )
 
     def test_setup_prefetch_count_no_config(self) -> None:
@@ -324,48 +401,6 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         await p.invoke_consumer(ctx)
 
         mocks.CHANNEL.basic_nack.assert_called_once()
-
-    async def test_invoke_consumer_counts_initialize_error(self) -> None:
-        """#130 an initialize() error requeues and counts as an error."""
-
-        class C(consumer.Consumer):
-            async def initialize(self) -> None:
-                raise exceptions.ConsumerException('boom')
-
-        p = self.mock_setup()
-        p.consumer = C(config_module.Settings({}), p)
-        p.state = p.STATE_IDLE
-        ctx = _make_ctx()
-        mocks.CHANNEL.basic_nack = mock.Mock()
-
-        await p.invoke_consumer(ctx)
-
-        self.assertEqual(ctx.result, models.Result.CONSUMER_EXCEPTION)
-        mocks.CHANNEL.basic_nack.assert_called_once_with(
-            delivery_tag=1, requeue=True
-        )
-        self.assertEqual(p._error_count, 1)
-
-    async def test_invoke_consumer_counts_initialize_exception(self) -> None:
-        """#130 an unhandled initialize() exception counts as an error."""
-
-        class C(consumer.FunctionalConsumer):
-            async def initialize(self) -> None:
-                raise RuntimeError('boom')
-
-        p = self.mock_setup()
-        p.consumer = C(config_module.Settings({}), p)
-        p.state = p.STATE_IDLE
-        ctx = _make_ctx()
-        mocks.CHANNEL.basic_nack = mock.Mock()
-
-        await p.invoke_consumer(ctx)
-
-        self.assertEqual(ctx.result, models.Result.UNHANDLED_EXCEPTION)
-        mocks.CHANNEL.basic_nack.assert_called_once_with(
-            delivery_tag=1, requeue=True
-        )
-        self.assertEqual(p._error_count, 1)
 
     async def test_invoke_consumer_shutdown_requeues(self) -> None:
         p = self.mock_setup()

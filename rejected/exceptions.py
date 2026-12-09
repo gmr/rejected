@@ -79,3 +79,14 @@ class ProcessingException(RejectedException):
     :param str metric: An optional value for auto-instrumentation
 
     """
+
+
+class InitializationError(Exception):
+    """Raised by rejected when :meth:`~rejected.consumer.Consumer.initialize`
+    fails. The original exception is the ``__cause__``.
+
+    It does not extend :class:`RejectedException`, so Sentry and PostHog
+    report it, even when ``initialize()`` raised a
+    :class:`ConsumerException`.
+
+    """

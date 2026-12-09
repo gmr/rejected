@@ -42,6 +42,9 @@ class Consumer:
         self.processes = processes
         self.qty = qty
         self.queue = queue
+        # initialize() failures since a process of this consumer last
+        # reported stats
+        self.initialize_errors = 0
 
 
 class MasterControlProgram(state.State):
@@ -127,6 +130,7 @@ class MasterControlProgram(state.State):
             return self._active_cache[1]
         active_processes: list[process.Process] = []
         dead_processes: list[tuple[str, str]] = []
+        hung_in_init: set[str] = set()
         for consumer in self.consumers:
             for name in list(self.consumers[consumer].processes.keys()):
                 child = self.get_consumer_process(consumer, name)
@@ -154,6 +158,9 @@ class MasterControlProgram(state.State):
                         os.kill(child.pid, signal.SIGABRT)
                     except OSError:
                         pass
+                    # A process with no stats did not get past initialize()
+                    if name not in self.last_poll_results.get(consumer, {}):
+                        hung_in_init.add(name)
                     dead_processes.append((consumer, name))
                 elif self.is_dead(proc, name):
                     dead_processes.append((consumer, name))
@@ -162,8 +169,10 @@ class MasterControlProgram(state.State):
 
         if dead_processes:
             LOGGER.debug('Removing %i dead process(es)', len(dead_processes))
-            for dead_proc in dead_processes:
-                self.remove_consumer_process(*dead_proc)
+            for consumer, name in dead_processes:
+                self.remove_consumer_process(
+                    consumer, name, name in hung_in_init
+                )
         self._active_cache = time.time(), active_processes
         return active_processes
 
@@ -265,6 +274,10 @@ class MasterControlProgram(state.State):
             self.last_poll_results[consumer_name] = {}
         self.last_poll_results[consumer_name][process_name] = data_values
 
+        # A process that reports stats has passed initialize()
+        if consumer_name in self.consumers:
+            self.consumers[consumer_name].initialize_errors = 0
+
         # Calculate the stats
         self.stats = self.calculate_stats(self.last_poll_results)
         prometheus.update(self.stats)
@@ -362,16 +375,9 @@ class MasterControlProgram(state.State):
         if status in _PROCESS_RUNNING:
             return False
         elif status == psutil.STATUS_ZOMBIE:
-            try:
-                proc.wait(0.1)
-            except psutil.TimeoutExpired:
-                pass
-            try:
-                proc.terminate()
-                status = proc.status()
-            except psutil.NoSuchProcess:
-                LOGGER.debug('NoSuchProcess: %s (%r)', name, proc)
-                return True
+            # Do not reap it here: remove_consumer_process() reaps it with
+            # multiprocessing, which keeps the exit code
+            return True
         return status in _PROCESS_STOPPED_OR_DEAD
 
     def kill_processes(self) -> None:
@@ -470,6 +476,27 @@ class MasterControlProgram(state.State):
         """
         self.consumers[name].last_proc_num += 1
         return self.consumers[name].last_proc_num
+
+    def on_initialize_error(self, consumer: str) -> None:
+        """Count an initialize() failure of a consumer process. Shut down
+        the daemon when the count reaches the consumer's max_errors.
+
+        """
+        self.consumers[consumer].initialize_errors += 1
+        errors = self.consumers[consumer].initialize_errors
+        max_errors = self.consumer_cfg[consumer].max_errors
+        if errors < max_errors:
+            LOGGER.warning(
+                '%s initialize() failed (%i/%i), will respawn',
+                consumer,
+                errors,
+                max_errors,
+            )
+            return
+        LOGGER.critical(
+            '%s initialize() failed %i times, shutting down', consumer, errors
+        )
+        self.stop_requested = True
 
     def on_sigchld(
         self, _signum: int, _unused_frame: types.FrameType | None
@@ -645,20 +672,25 @@ class MasterControlProgram(state.State):
         )
         baseline.update(proc_results.get('counts', {}))
 
-    def remove_consumer_process(self, consumer: str, name: str) -> None:
+    def remove_consumer_process(
+        self, consumer: str, name: str, init_failed: bool = False
+    ) -> None:
         """Remove all details for the specified consumer and process name.
 
         :param str consumer: The consumer name
         :param str name: The process name
+        :param bool init_failed: The MCP killed the process in initialize()
 
         """
         my_pid = os.getpid()
+        # Remove the entry before the stats, so a nested SIGCHLD pass does
+        # not see this child and count its exit two times, or count a child
+        # with no stats as an init failure
+        child = self.consumers[consumer].processes.pop(name, None)
         self.retire_poll_results(consumer, name)
-        if name in self.consumers[consumer].processes.keys():
-            try:
-                child = self.consumers[consumer].processes[name]
-            except KeyError:
-                return
+        if child is not None:
+            if init_failed:
+                self.on_initialize_error(consumer)
             try:
                 alive = child.is_alive()
             except AssertionError:
@@ -675,10 +707,11 @@ class MasterControlProgram(state.State):
                         child.terminate()
                     except OSError:
                         pass
-            try:
-                del self.consumers[consumer].processes[name]
-            except KeyError:
-                pass
+                elif (
+                    not init_failed
+                    and child.exitcode == process.Process.EXIT_INITIALIZE_ERROR
+                ):
+                    self.on_initialize_error(consumer)
 
     def run(self) -> None:
         """When the consumer is ready to start running, kick off all of our

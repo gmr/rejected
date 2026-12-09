@@ -130,6 +130,7 @@ class MasterControlProgram(state.State):
             return self._active_cache[1]
         active_processes: list[process.Process] = []
         dead_processes: list[tuple[str, str]] = []
+        hung_in_init: set[str] = set()
         for consumer in self.consumers:
             for name in list(self.consumers[consumer].processes.keys()):
                 child = self.get_consumer_process(consumer, name)
@@ -157,6 +158,9 @@ class MasterControlProgram(state.State):
                         os.kill(child.pid, signal.SIGABRT)
                     except OSError:
                         pass
+                    # A process with no stats did not get past initialize()
+                    if name not in self.last_poll_results.get(consumer, {}):
+                        hung_in_init.add(name)
                     dead_processes.append((consumer, name))
                 elif self.is_dead(proc, name):
                     dead_processes.append((consumer, name))
@@ -165,8 +169,10 @@ class MasterControlProgram(state.State):
 
         if dead_processes:
             LOGGER.debug('Removing %i dead process(es)', len(dead_processes))
-            for dead_proc in dead_processes:
-                self.remove_consumer_process(*dead_proc)
+            for consumer, name in dead_processes:
+                self.remove_consumer_process(
+                    consumer, name, name in hung_in_init
+                )
         self._active_cache = time.time(), active_processes
         return active_processes
 
@@ -666,11 +672,14 @@ class MasterControlProgram(state.State):
         )
         baseline.update(proc_results.get('counts', {}))
 
-    def remove_consumer_process(self, consumer: str, name: str) -> None:
+    def remove_consumer_process(
+        self, consumer: str, name: str, init_failed: bool = False
+    ) -> None:
         """Remove all details for the specified consumer and process name.
 
         :param str consumer: The consumer name
         :param str name: The process name
+        :param bool init_failed: The MCP killed the process in initialize()
 
         """
         my_pid = os.getpid()
@@ -681,6 +690,8 @@ class MasterControlProgram(state.State):
             child = self.consumers[consumer].processes.pop(name, None)
             if child is None:
                 return
+            if init_failed:
+                self.on_initialize_error(consumer)
             try:
                 alive = child.is_alive()
             except AssertionError:
@@ -697,7 +708,10 @@ class MasterControlProgram(state.State):
                         child.terminate()
                     except OSError:
                         pass
-                elif child.exitcode == process.Process.EXIT_INITIALIZE_ERROR:
+                elif (
+                    not init_failed
+                    and child.exitcode == process.Process.EXIT_INITIALIZE_ERROR
+                ):
                     self.on_initialize_error(consumer)
 
     def run(self) -> None:

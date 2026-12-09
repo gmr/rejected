@@ -36,7 +36,7 @@ following async methods to hook into the lifecycle:
 
 | Method | When it runs |
 |--------|-------------|
-| `initialize()` | Once, when the process starts, before it connects to RabbitMQ. If it raises, rejected stops the process and reports the error to Sentry and PostHog, if they are configured. The MCP starts a new process at the next poll, and shuts down the daemon after `max_errors` failures. The MCP resets the failure count when it collects stats from a process of that consumer; a successful `initialize()` alone does not reset it |
+| `initialize()` | Once, when the process starts, before it connects to RabbitMQ. If it raises, rejected stops the process and reports the error to Sentry and PostHog, if they are configured. The MCP starts a new process at the next poll, and shuts down the daemon after `max_errors` failures. If `initialize()` does not return and the MCP kills the unresponsive process, this also counts as a failure. The MCP resets the failure count when it collects stats from a process of that consumer; a successful `initialize()` alone does not reset it |
 | `prepare()` | Before `process()` for each message |
 | `process()` | Your consumer logic (required) |
 | `finish()` | After `process()` for each message |

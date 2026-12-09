@@ -676,9 +676,10 @@ class MasterControlProgram(state.State):
         my_pid = os.getpid()
         self.retire_poll_results(consumer, name)
         if name in self.consumers[consumer].processes.keys():
-            try:
-                child = self.consumers[consumer].processes[name]
-            except KeyError:
+            # Remove the entry first, so a nested SIGCHLD pass does not
+            # see this child and count its exit two times
+            child = self.consumers[consumer].processes.pop(name, None)
+            if child is None:
                 return
             try:
                 alive = child.is_alive()
@@ -698,10 +699,6 @@ class MasterControlProgram(state.State):
                         pass
                 elif child.exitcode == process.Process.EXIT_INITIALIZE_ERROR:
                     self.on_initialize_error(consumer)
-            try:
-                del self.consumers[consumer].processes[name]
-            except KeyError:
-                pass
 
     def run(self) -> None:
         """When the consumer is ready to start running, kick off all of our

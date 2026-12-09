@@ -290,6 +290,26 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self.assertFalse(p.is_stopped)
         self.assertTrue(p.connections)
 
+    def test_setup_ignores_sigprof_during_initialize(self) -> None:
+        handlers = []
+
+        async def initialize() -> None:
+            handlers.append(signal.getsignal(signal.SIGPROF))
+
+        previous = signal.getsignal(signal.SIGPROF)
+        self.addCleanup(signal.signal, signal.SIGPROF, previous)
+        handle = mock.Mock(
+            return_value=mock.Mock(initialize=mock.AsyncMock(wraps=initialize))
+        )
+        with mock.patch(
+            'rejected.utils.import_consumer', return_value=(handle, None)
+        ):
+            p = self.new_process(self.mock_args)
+            self.attach_ioloop(p)
+            with mock.patch.object(p, 'setup_sighandlers'):
+                p.setup()
+        self.assertEqual(handlers, [signal.SIG_IGN])
+
     def test_setup_stops_when_initialize_fails(self) -> None:
         with (
             mock.patch.object(

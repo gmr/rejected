@@ -965,6 +965,9 @@ class Process(multiprocessing.Process, state.State):
 
         if self.ioloop is None:
             raise RuntimeError('setup() requires the event loop to exist')
+        # Ignore the MCP stats poll until initialize() completes: the
+        # default SIGPROF action stops the process
+        signal.signal(signal.SIGPROF, signal.SIG_IGN)
         try:
             self.ioloop.run_until_complete(self.consumer.initialize())
         except Exception as error:  # noqa: BLE001 - any error stops startup

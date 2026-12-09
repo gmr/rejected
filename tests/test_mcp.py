@@ -236,6 +236,20 @@ class InitializeErrorTests(MCPTestCase):
         self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
         self.assertTrue(self._obj.stop_requested)
 
+    def test_nested_removal_counts_child_once(self):
+        """A SIGCHLD pass inside the report must not count the child."""
+        original = self._obj.on_initialize_error
+
+        def nested(consumer):
+            self._obj.remove_consumer_process('foo', 'foo-1')
+            original(consumer)
+
+        with mock.patch.object(
+            self._obj, 'on_initialize_error', side_effect=nested
+        ):
+            self._remove_dead_child(process.Process.EXIT_INITIALIZE_ERROR)
+        self.assertEqual(self._obj.consumers['foo'].initialize_errors, 1)
+
     def test_other_exit_codes_are_not_counted(self):
         self._remove_dead_child(0)
         self._remove_dead_child(1)

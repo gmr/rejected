@@ -129,6 +129,7 @@ class _Consumer:
         The result is stored on ``ctx.result``.
 
         """
+        self._set_log_context(ctx)
         result = await self._initialize(ctx)
         if result is not None:
             ctx.result = result
@@ -177,13 +178,12 @@ class _Consumer:
                 await self.initialize()
                 self._initialized = True
 
-    def _pre_execute(
-        self, ctx: models.ProcessingContext
-    ) -> models.Result | None:
-        """Validate the message before processing.
+    def _set_log_context(self, ctx: models.ProcessingContext) -> str:
+        """Set the correlation ID and processing context for the log lines
+        of the message, and return the correlation ID.
 
-        Returns a Result if the message should be dropped/rejected
-        without calling the consumer, or None to proceed.
+        Runs before :meth:`initialize`, so that the log lines for an
+        ``initialize()`` error have the correlation ID of the message.
 
         """
         msg = ctx.message
@@ -194,9 +194,21 @@ class _Consumer:
         cid = msg.correlation_id or msg.message_id or str(uuid.uuid4())
         if not msg.correlation_id:
             msg.correlation_id = cid
-        self._correlation_id = cid
         log.correlation_id.set(cid)
         log.processing_context.set(ctx)
+        return cid
+
+    def _pre_execute(
+        self, ctx: models.ProcessingContext
+    ) -> models.Result | None:
+        """Validate the message before processing.
+
+        Returns a Result if the message should be dropped/rejected
+        without calling the consumer, or None to proceed.
+
+        """
+        msg = ctx.message
+        self._correlation_id = self._set_log_context(ctx)
 
         if msg.type:
             self.set_sentry_context('type', msg.type)
@@ -620,6 +632,7 @@ class Consumer(_Consumer):
         can not clobber it while the first is still processing.
 
         """
+        self._set_log_context(ctx)
         result = await self._initialize(ctx)
         if result is not None:
             ctx.result = result

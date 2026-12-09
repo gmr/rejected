@@ -510,3 +510,40 @@ class InitializeErrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx1.result, models.Result.CONSUMER_EXCEPTION)
         self.assertEqual(ctx2.result, models.Result.MESSAGE_ACK)
         self.assertEqual(calls, ['initialize', 'initialize', 'process'])
+
+    async def test_initialize_error_logged_with_correlation_id(self):
+        """#132 initialize() error logs carry the message correlation ID."""
+
+        class C(consumer.Consumer):
+            async def initialize(self):
+                raise exceptions.ConsumerException('boom')
+
+        obj = C(config_module.Settings({}), None)
+        ctx = _make_ctx(_make_message(correlation_id='init-cid'))
+        with self.assertLogs(obj._logger, 'ERROR') as logs:
+            await obj.execute(ctx)
+        self.assertEqual(ctx.result, models.Result.CONSUMER_EXCEPTION)
+        self.assertEqual(
+            getattr(logs.records[0], 'correlation_id', None), 'init-cid'
+        )
+        self.assertIs(log.processing_context.get(), ctx)
+
+    async def test_functional_initialize_error_logged_with_correlation_id(
+        self,
+    ):
+        """#132 FunctionalConsumer initialize() error logs carry the ID."""
+
+        class C(consumer.FunctionalConsumer):
+            async def initialize(self):
+                raise RuntimeError('boom')
+
+        obj = C(config_module.Settings({}), None)
+        msg = _make_message(correlation_id=None, message_id='init-mid')
+        ctx = _make_ctx(msg)
+        with self.assertLogs(obj._logger, 'ERROR') as logs:
+            await obj.execute(ctx)
+        self.assertEqual(ctx.result, models.Result.UNHANDLED_EXCEPTION)
+        self.assertEqual(
+            getattr(logs.records[0], 'correlation_id', None), 'init-mid'
+        )
+        self.assertIs(log.processing_context.get(), ctx)

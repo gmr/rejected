@@ -10,9 +10,10 @@ import typing
 
 from . import exceptions, models
 
-# Per-task correlation id. Set for each message in _Consumer._pre_execute;
-# because each message is processed in its own asyncio task, the value is
-# isolated per task and does not clobber concurrent messages.
+# Per-task correlation id. Set for each message in
+# _Consumer._set_log_context; because each message is processed in its own
+# asyncio task, the value is isolated per task and does not clobber
+# concurrent messages.
 correlation_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     'correlation_id', default=None
 )
@@ -59,8 +60,8 @@ class CorrelationAdapter(logging.LoggerAdapter[logging.Logger]):
 IGNORED_EXCEPTIONS = (exceptions.RejectedException,)
 
 # The message that the current asyncio task processes. Set with
-# correlation_id in _Consumer._pre_execute, so PostHogHandler can add the
-# message properties to exceptions that consumer code logs.
+# correlation_id in _Consumer._set_log_context, so PostHogHandler can add
+# the message properties to exceptions that consumer code logs.
 processing_context: contextvars.ContextVar[models.ProcessingContext | None] = (
     contextvars.ContextVar('processing_context', default=None)
 )

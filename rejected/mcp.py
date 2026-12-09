@@ -140,11 +140,6 @@ class MasterControlProgram(state.State):
                     continue
                 elif int(child.pid) == os.getpid():
                     continue
-                # Reap an exited child here, not with psutil in is_dead(),
-                # so remove_consumer_process() can read its exit code
-                if child.exitcode is not None:
-                    dead_processes.append((consumer, name))
-                    continue
                 try:
                     proc = psutil.Process(child.pid)
                 except (FileNotFoundError, psutil.NoSuchProcess):
@@ -374,16 +369,9 @@ class MasterControlProgram(state.State):
         if status in _PROCESS_RUNNING:
             return False
         elif status == psutil.STATUS_ZOMBIE:
-            try:
-                proc.wait(0.1)
-            except psutil.TimeoutExpired:
-                pass
-            try:
-                proc.terminate()
-                status = proc.status()
-            except psutil.NoSuchProcess:
-                LOGGER.debug('NoSuchProcess: %s (%r)', name, proc)
-                return True
+            # Do not reap it here: remove_consumer_process() reaps it with
+            # multiprocessing, which keeps the exit code
+            return True
         return status in _PROCESS_STOPPED_OR_DEAD
 
     def kill_processes(self) -> None:

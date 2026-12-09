@@ -722,9 +722,6 @@ class Process(multiprocessing.Process, state.State):
         self.send_exception_to_posthog(exc_info)
         LOGGER.error(message, exc_info=exc_info)
         self.send_exception_to_sentry(exc_info)
-        if self.sentry_client and sentry_sdk:
-            # The child exits with os._exit, which skips the Sentry flush
-            sentry_sdk.flush()
         self.initialize_failed = True
         self.on_startup_error(message)
 
@@ -848,10 +845,12 @@ class Process(multiprocessing.Process, state.State):
                 finally:
                     self._complete_pending_tasks()
         finally:
-            # The child exits with os._exit, which skips the PostHog atexit
-            # flush, so flush the queued events here.
+            # The child exits with os._exit, which skips the PostHog and Sentry
+            # atexit flushes, so flush the queued events here.
             if self.posthog_client:
                 self.posthog_client.shutdown()
+            if self.sentry_client and sentry_sdk:
+                sentry_sdk.flush()
 
     def _complete_pending_tasks(self) -> None:
         """Run any tasks scheduled during shutdown (consumer.shutdown and

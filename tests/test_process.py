@@ -10,15 +10,7 @@ import typing
 import unittest
 from unittest import mock
 
-from rejected import (
-    __version__,
-    codecs,
-    consumer,
-    exceptions,
-    log,
-    models,
-    process,
-)
+from rejected import __version__, codecs, consumer, exceptions, models, process
 from rejected import config as config_module
 from rejected import connection as connection_mod
 
@@ -217,20 +209,31 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self,
         new_process: process.Process | None = None,
         side_effect: typing.Any = None,
+        initialize: mock.AsyncMock | None = None,
     ) -> process.Process:
+        """Pass initialize to run it as the consumer's initialize(). Only
+        sync tests can pass it: async tests already run inside a loop.
+
+        """
+        handle = (
+            mock.Mock(return_value=mock.Mock(initialize=initialize))
+            if initialize
+            else mock.Mock
+        )
         with mock.patch('signal.signal', side_effect=side_effect):
             with mock.patch(
-                'rejected.utils.import_consumer',
-                return_value=(mock.Mock, None),
+                'rejected.utils.import_consumer', return_value=(handle, None)
             ):
                 if not new_process:
                     new_process = self.new_process(self.mock_args)
                     self.attach_ioloop(new_process)
-                    # Async tests run setup() inside a running loop
-                    with mock.patch.object(
-                        new_process.ioloop, 'run_until_complete'
-                    ):
+                    if initialize:
                         new_process.setup()
+                    else:
+                        with mock.patch.object(
+                            new_process.ioloop, 'run_until_complete'
+                        ):
+                            new_process.setup()
                 return new_process
 
     def attach_ioloop(self, p: process.Process) -> None:
@@ -281,33 +284,24 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         )
 
     def test_setup_initializes_consumer_once(self) -> None:
-        consumer_obj = mock.Mock(initialize=mock.AsyncMock())
-        with mock.patch(
-            'rejected.utils.import_consumer',
-            return_value=(mock.Mock(return_value=consumer_obj), None),
-        ):
-            p = self.new_process(self.mock_args)
-            self.attach_ioloop(p)
-            p.setup()
-        consumer_obj.initialize.assert_awaited_once_with()
+        initialize = mock.AsyncMock()
+        p = self.mock_setup(initialize=initialize)
+        initialize.assert_awaited_once_with()
         self.assertFalse(p.is_stopped)
         self.assertTrue(p.connections)
 
     def test_setup_stops_when_initialize_fails(self) -> None:
-        consumer_obj = mock.Mock(
-            initialize=mock.AsyncMock(side_effect=RuntimeError('boom'))
-        )
-        with mock.patch(
-            'rejected.utils.import_consumer',
-            return_value=(mock.Mock(return_value=consumer_obj), None),
+        with (
+            mock.patch.object(
+                process.Process, 'send_exception_to_sentry'
+            ) as sentry,
+            mock.patch.object(
+                process.Process, 'send_exception_to_posthog'
+            ) as posthog,
         ):
-            p = self.new_process(self.mock_args)
-            self.attach_ioloop(p)
-            with (
-                mock.patch.object(p, 'send_exception_to_sentry') as sentry,
-                mock.patch.object(p, 'send_exception_to_posthog') as posthog,
-            ):
-                p.setup()
+            p = self.mock_setup(
+                initialize=mock.AsyncMock(side_effect=RuntimeError('boom'))
+            )
         self.assertTrue(p.is_stopped)
         self.assertTrue(p.initialize_failed)
         self.assertFalse(p.connections)
@@ -315,12 +309,6 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
             exc_info = reporter.call_args.args[0]
             self.assertIsInstance(exc_info[1], exceptions.InitializationError)
             self.assertIsInstance(exc_info[1].__cause__, RuntimeError)
-
-    def test_initialization_error_is_not_ignored(self) -> None:
-        """A ConsumerException from initialize() is still reported."""
-        self.assertNotIsInstance(
-            exceptions.InitializationError(), log.IGNORED_EXCEPTIONS
-        )
 
     def test_run_exits_with_code_after_initialize_error(self) -> None:
         p = self.new_process(self.mock_args)

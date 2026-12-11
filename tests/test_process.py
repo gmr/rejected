@@ -501,6 +501,12 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         :returns: the process and the mock connection
 
         """
+        # setup() creates real connections that would otherwise try to
+        # reach a broker from the IOLoop and report failures mid-test
+        patcher = mock.patch(
+            'rejected.process.tornado_connection.TornadoConnection')
+        patcher.start()
+        self.addCleanup(patcher.stop)
         mock_process = self.mock_setup()
         mock_process.consumer_lock = locks.Lock()
         mock_conn = mock.Mock(spec=process.Connection)
@@ -583,6 +589,50 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process.on_consumer_cancelled('MockConnection')
         self.assertTrue(mock_process.is_waiting_to_shutdown)
         self.assertEqual(mock_conn.shutdown.call_count, 0)
+
+    def test_connection_closed_while_processing_after_stop_waits(self):
+        """Losing the connection after a stop request must not stop the
+        IOLoop while the consumer is still processing a message.
+
+        """
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_STOP_REQUESTED)
+        mock_process.active_message = self.new_message()
+        mock_conn.is_running = False
+        mock_conn.is_closed = True
+        with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
+            mock_process.on_connection_closed('MockConnection')
+            self.assertEqual(ready.call_count, 0)
+            self.assertTrue(mock_process.is_waiting_to_shutdown)
+            self.assertEqual(mock_conn.connect.call_count, 0)
+            mock_process.reset_state()
+            self.assertEqual(ready.call_count, 1)
+        self.assertTrue(mock_process.is_shutting_down)
+
+    def test_connection_failure_while_processing_after_stop_waits(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_STOP_REQUESTED)
+        mock_process.active_message = self.new_message()
+        mock_conn.is_running = False
+        mock_conn.is_closed = True
+        with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
+            mock_process.on_connection_failure('MockConnection')
+            self.assertEqual(ready.call_count, 0)
+            self.assertTrue(mock_process.is_waiting_to_shutdown)
+            mock_process.reset_state()
+            self.assertEqual(ready.call_count, 1)
+        self.assertTrue(mock_process.is_shutting_down)
+
+    def test_finish_stop_request_with_open_connection_waits_for_close(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_STOP_REQUESTED)
+        with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
+            mock_process.reset_state()
+            self.assertEqual(mock_conn.shutdown.call_count, 1)
+            self.assertEqual(ready.call_count, 0)
+            mock_conn.is_closed = True
+            mock_process.on_connection_closed('MockConnection')
+            self.assertEqual(ready.call_count, 1)
 
     def test_on_consumer_cancelled_while_idle_does_nothing(self):
         mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
@@ -680,6 +730,50 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process.on_consumer_cancelled('MockConnection')
         self.assertTrue(mock_process.is_shutting_down)
         self.assertEqual(mock_conn.shutdown.call_count, 1)
+
+    @testing.gen_test
+    def test_connection_lost_mid_message_still_drains_auto_ack(self):
+        """When the connection drops after a stop request, the in-flight
+        message and any pending auto-ack messages are still processed
+        before the process stops, and the process stops itself because no
+        connection close callback is still to come.
+
+        """
+        mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
+        self.auto_ack()
+        mock_process.ioloop = self.io_loop
+        processed = []
+        ready = mock.patch.object(mock_process, 'on_ready_to_stop')
+        ready_to_stop = ready.start()
+        self.addCleanup(ready.stop)
+
+        @gen.coroutine
+        def execute(message, _measurement):
+            processed.append(message)
+            if len(processed) == 1:
+                mock_process.stop(signal.SIGABRT)
+                mock_process.on_delivery(
+                    'MockConnection', message.channel, mocks.METHOD,
+                    mocks.PROPERTIES, mocks.BODY)
+                mock_conn.is_running = False
+                mock_conn.is_connecting = False
+                mock_conn.is_closed = True
+                mock_process.on_connection_closed('MockConnection')
+                processed.append(('closed', ready_to_stop.call_count))
+            raise gen.Return(data.MESSAGE_ACK)
+
+        mock_process.consumer.execute.side_effect = execute
+        yield mock_process.invoke_consumer(self.new_message())
+        for _ in range(20):
+            if ready_to_stop.call_count:
+                break
+            yield gen.sleep(0.01)
+        self.assertEqual(processed[1], ('closed', 0))
+        self.assertEqual(mock_process.consumer.execute.call_count, 2)
+        self.assertEqual(len(mock_process.pending), 0)
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(ready_to_stop.call_count, 1)
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
 
     @testing.gen_test
     def test_pending_auto_ack_message_during_shutdown_is_dropped(self):

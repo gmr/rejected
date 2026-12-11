@@ -704,18 +704,24 @@ class Process(multiprocessing.Process, state.State):
             LOGGER.warning('Connection %s was closed, reconnecting', name)
             return self.connections[name].connect()
 
+        if self.is_waiting_to_shutdown:
+            # A message may still be processing or pending; the stop
+            # completes, and the process is told it is ready to stop,
+            # once finish_stop_request allows it
+            return self.finish_stop_request()
+
         ready = all(c.is_closed for c in self.connections.values())
-        if (self.is_shutting_down or self.is_waiting_to_shutdown) and ready:
+        if self.is_shutting_down and ready:
             self.on_ready_to_stop()
-        elif self.is_waiting_to_shutdown:
-            self.finish_stop_request()
 
     def on_connection_failure(self, *args, **kwargs):
         ready = all(c.is_closed for c in self.connections.values())
         LOGGER.warning('Connection failure while %s - Ready to stop: %r',
                        self.state_description, ready)
-        if (self.is_connecting or self.is_idle or self.is_shutting_down or
-                self.is_waiting_to_shutdown) and ready:
+        if self.is_waiting_to_shutdown:
+            return self.finish_stop_request()
+        if (self.is_connecting or self.is_idle or
+                self.is_shutting_down) and ready:
             self.on_ready_to_stop()
 
     def on_connection_ready(self, name):
@@ -780,6 +786,10 @@ class Process(multiprocessing.Process, state.State):
         message has been processed. Pending messages in ack mode are
         requeued while the channels they arrived on are still open.
 
+        If every connection closed while the stop was pending, there is no
+        close callback still to come, so the process is told that it is
+        ready to stop from here.
+
         """
         if not self.is_waiting_to_shutdown or self.active_message is not None:
             return
@@ -803,6 +813,8 @@ class Process(multiprocessing.Process, state.State):
         while self.pending:
             self.reject(self.pending.popleft(), True)
         self.shutdown_connections()
+        if all(c.is_closed for c in self.connections.values()):
+            self.on_ready_to_stop()
 
     def on_delivery(self, name, channel, method, properties, body):
         """Process a message from Rabbit

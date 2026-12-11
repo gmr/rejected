@@ -99,7 +99,10 @@ class Connection(state.State):
             LOGGER.debug('Connection %s is already shutting down', self.name)
             return
 
-        connecting = self.is_connecting
+        # Capture the state before changing it; the checks below would
+        # otherwise never match and the channel would always be closed
+        # without cancelling the consumer first
+        connecting, active = self.is_connecting, self.is_active
         self.set_state(self.STATE_SHUTTING_DOWN)
         LOGGER.debug('Connection %s is shutting down', self.name)
         if connecting:
@@ -114,13 +117,43 @@ class Connection(state.State):
             except exceptions.ConnectionWrongStateError as error:
                 LOGGER.debug('Connection %s is already closing: %s',
                              self.name, error)
-        elif self.is_active:
+        elif active:
             LOGGER.debug('Connection %s is sending a Basic.Cancel to RabbitMQ',
                          self.name)
-            self.channel.basic_cancel(self.on_consumer_cancelled,
-                                      self.consumer_tag)
+            self.channel.basic_cancel(consumer_tag=self.consumer_tag,
+                                      callback=self.on_consumer_cancelled)
         else:
             self.channel.close()
+
+    def stop_consuming(self):
+        """Send a ``Basic.Cancel`` so that RabbitMQ stops delivering
+        messages on this connection, leaving the channel open so that a
+        message that is still being processed can publish and be
+        acknowledged on it. :meth:`shutdown` closes the channel later.
+
+        """
+        if not self.is_active:
+            LOGGER.debug('Connection %s is not consuming', self.name)
+            return
+        LOGGER.debug('Connection %s is sending a Basic.Cancel to RabbitMQ '
+                     'and keeping the channel open', self.name)
+        # Go idle now rather than on Basic.CancelOk so that shutdown closes
+        # the channel directly instead of sending a second Basic.Cancel,
+        # which pika ignores for a consumer that is already cancelling
+        self.set_state(self.STATE_IDLE)
+        self.channel.basic_cancel(consumer_tag=self.consumer_tag,
+                                  callback=self.on_consumer_cancel_ok)
+
+    def on_consumer_cancel_ok(self, _frame):
+        """Invoked by pika when RabbitMQ replies with ``Basic.CancelOk``
+        to the ``Basic.Cancel`` sent by :meth:`stop_consuming`. Unlike
+        :meth:`on_consumer_cancelled`, the channel is left open.
+
+        :param pika.frame.Method _frame: The Basic.CancelOk frame
+
+        """
+        LOGGER.info('Connection %s consumer has been cancelled, leaving '
+                    'the channel open', self.name)
 
     def on_open(self, connection):
         """Invoked when the connection is opened
@@ -567,8 +600,12 @@ class Process(multiprocessing.Process, state.State):
         """
         # Only allow for a single message to be processed at a time
         with (yield self.consumer_lock.acquire()):
-            if self.is_idle:
-                self.set_state(self.STATE_PROCESSING)
+            # RabbitMQ has already acknowledged a message delivered in
+            # auto-ack mode, so one that is pending when a stop is
+            # requested is processed rather than lost
+            if self.is_idle or (self.is_waiting_to_shutdown and self.no_ack):
+                if self.is_idle:
+                    self.set_state(self.STATE_PROCESSING)
                 self.delivery_time = start_time = time.time()
                 self.active_message = message
 
@@ -589,14 +626,14 @@ class Process(multiprocessing.Process, state.State):
 
                 LOGGER.debug('Finished processing message: %r', result)
                 self.on_processed(message, result, start_time)
-            elif self.is_waiting_to_shutdown:
-                LOGGER.info(
-                    'Requeueing pending message due to pending shutdown')
-                self.reject(message, True)
-                self.shutdown_connections()
             elif self.is_shutting_down:
-                LOGGER.info('Requeueing pending message due to shutdown')
-                self.reject(message, True)
+                if self.no_ack:
+                    LOGGER.warning('Dropping message %s delivered in '
+                                   'auto-ack mode during shutdown',
+                                   message.delivery_tag)
+                else:
+                    LOGGER.info('Requeueing pending message due to shutdown')
+                    self.reject(message, True)
                 # Keep the IOLoop running until the connections have closed
                 # so that any ack/nack frames still buffered by pika are
                 # written to the socket. on_connection_closed invokes
@@ -933,7 +970,17 @@ class Process(multiprocessing.Process, state.State):
         self.active_message = None
         self.measurement = None
         if self.is_waiting_to_shutdown:
+            if self.no_ack and self.pending:
+                # RabbitMQ has already acknowledged these messages, so
+                # they are processed before the connections are closed
+                LOGGER.info('Processing %i pending auto-ack message(s) '
+                            'before shutting down', len(self.pending))
+                return
             self.set_state(self.STATE_SHUTTING_DOWN)
+            # Requeue messages that were prefetched before the stop was
+            # requested while the channels they arrived on are still open
+            while self.pending:
+                self.reject(self.pending.popleft(), True)
             self.shutdown_connections()
         elif self.is_processing:
             self.set_state(self.STATE_IDLE)
@@ -1169,6 +1216,11 @@ class Process(multiprocessing.Process, state.State):
         if self.is_processing:
             LOGGER.info('Waiting for consumer to finish processing')
             self.set_state(self.STATE_STOP_REQUESTED)
+            # Stop RabbitMQ from delivering any more messages now, so that
+            # in auto-ack mode no more acknowledged messages arrive that
+            # would be lost once the connections are closed
+            for connection in self.connections.values():
+                connection.stop_consuming()
             if signum == signal.SIGTERM:
                 signal.siginterrupt(signal.SIGTERM, False)
             return

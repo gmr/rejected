@@ -511,6 +511,18 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process.state = state
         return mock_process, mock_conn
 
+    def auto_ack(self):
+        """Put every process in auto-ack mode for the rest of the test.
+        The consumer configuration is shared between tests, so the
+        ``no_ack`` property is patched rather than the configuration.
+
+        """
+        patcher = mock.patch.object(process.Process, 'no_ack',
+                                    new_callable=mock.PropertyMock,
+                                    return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def new_message(self, channel=None):
         """Create a message delivered on the ``MockConnection`` connection.
 
@@ -530,12 +542,14 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         with mock.patch('rejected.process.signal.siginterrupt'):
             mock_process.stop(signal.SIGTERM)
         self.assertTrue(mock_process.is_waiting_to_shutdown)
+        self.assertEqual(mock_conn.stop_consuming.call_count, 1)
         self.assertEqual(mock_conn.shutdown.call_count, 0)
 
     def test_stop_while_idle_shuts_down_connections(self):
         mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
         mock_process.stop(signal.SIGABRT)
         self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(mock_conn.stop_consuming.call_count, 0)
         self.assertEqual(mock_conn.shutdown.call_count, 1)
 
     def test_reset_state_after_stop_requested_shuts_down_connections(self):
@@ -544,6 +558,95 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         mock_process.reset_state()
         self.assertTrue(mock_process.is_shutting_down)
         self.assertEqual(mock_conn.shutdown.call_count, 1)
+
+    def test_reset_state_after_stop_requested_requeues_pending(self):
+        """Messages prefetched before the stop was requested are requeued
+        while the channel they were delivered on is still open.
+
+        """
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_STOP_REQUESTED)
+        mock_process.measurement = None
+        first, second = self.new_message(), self.new_message()
+        mock_process.pending.extend([first, second])
+        mock_process.reset_state()
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(len(mock_process.pending), 0)
+        for message in (first, second):
+            message.channel.basic_nack.assert_called_once_with(
+                delivery_tag=message.delivery_tag, requeue=True)
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
+
+    def test_reset_state_after_stop_requested_keeps_pending_auto_ack(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_STOP_REQUESTED)
+        self.auto_ack()
+        mock_process.measurement = None
+        message = self.new_message()
+        mock_process.pending.append(message)
+        mock_process.reset_state()
+        self.assertTrue(mock_process.is_waiting_to_shutdown)
+        self.assertEqual(list(mock_process.pending), [message])
+        self.assertEqual(message.channel.basic_nack.call_count, 0)
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
+
+    @testing.gen_test
+    def test_pending_auto_ack_messages_are_processed_before_shutdown(self):
+        """RabbitMQ has already acknowledged messages delivered in auto-ack
+        mode, so those that arrive while a stop is pending must be processed
+        rather than rejected and lost.
+
+        """
+        mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
+        self.auto_ack()
+        mock_process.ioloop = self.io_loop
+        processed = []
+
+        @gen.coroutine
+        def execute(message, _measurement):
+            processed.append(message)
+            if len(processed) == 1:
+                mock_process.stop(signal.SIGABRT)
+                # Deliveries already on the wire arrive while the first
+                # message is still being processed
+                for _ in range(2):
+                    mock_process.on_delivery(
+                        'MockConnection', message.channel, mocks.METHOD,
+                        mocks.PROPERTIES, mocks.BODY)
+            raise gen.Return(data.MESSAGE_ACK)
+
+        mock_process.consumer.execute.side_effect = execute
+        yield mock_process.invoke_consumer(self.new_message())
+        self.assertTrue(mock_process.is_waiting_to_shutdown)
+        self.assertEqual(mock_conn.stop_consuming.call_count, 1)
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
+
+        # The pending messages are processed on later IOLoop iterations
+        for _ in range(20):
+            if mock_process.is_shutting_down:
+                break
+            yield gen.sleep(0.01)
+        self.assertEqual(len(processed), 3)
+        self.assertEqual(len(mock_process.pending), 0)
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
+        self.assertEqual(processed[0].channel.basic_nack.call_count, 0)
+
+    @testing.gen_test
+    def test_pending_auto_ack_message_during_shutdown_is_dropped(self):
+        mock_process, mock_conn = self.stop_setup(
+            process.Process.STATE_SHUTTING_DOWN)
+        self.auto_ack()
+        mock_conn.is_running = False
+        mock_conn.is_connecting = False
+        mock_conn.is_closed = True
+        mock_process.measurement = None
+        message = self.new_message()
+        with mock.patch.object(mock_process, 'on_ready_to_stop') as ready:
+            yield mock_process.invoke_consumer(message)
+            self.assertEqual(ready.call_count, 1)
+        self.assertEqual(mock_process.consumer.execute.call_count, 0)
+        self.assertEqual(message.channel.basic_nack.call_count, 0)
 
     @testing.gen_test
     def test_in_flight_message_completes_before_connections_shut_down(self):
@@ -568,6 +671,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         yield mock_process.invoke_consumer(self.new_message(channel))
 
         self.assertEqual(events, [('stop', 0), ('publish', 0)])
+        self.assertEqual(mock_conn.stop_consuming.call_count, 1)
         self.assertEqual(channel.basic_publish.call_count, 1)
         self.assertEqual(channel.basic_ack.call_count, 1)
         self.assertEqual(mock_conn.shutdown.call_count, 1)
@@ -735,3 +839,37 @@ class TestConnection(testing.AsyncTestCase):
         self.assertEqual(self._obj.channel.close.call_count, 1)
         self.assertEqual(
             self.tornado_connection.return_value.close.call_count, 0)
+
+    def test_shutdown_while_active_sends_basic_cancel(self):
+        self._obj.set_state(self._obj.STATE_ACTIVE)
+        self._obj.channel = mock.Mock()
+        self._obj.shutdown()
+        self.assertTrue(self._obj.is_shutting_down)
+        self._obj.channel.basic_cancel.assert_called_once_with(
+            consumer_tag=self._obj.consumer_tag,
+            callback=self._obj.on_consumer_cancelled)
+        self.assertEqual(self._obj.channel.close.call_count, 0)
+
+    def test_stop_consuming_keeps_channel_open(self):
+        self._obj.set_state(self._obj.STATE_ACTIVE)
+        self._obj.channel = mock.Mock()
+        self._obj.stop_consuming()
+        self.assertTrue(self._obj.is_idle)
+        self._obj.channel.basic_cancel.assert_called_once_with(
+            consumer_tag=self._obj.consumer_tag,
+            callback=self._obj.on_consumer_cancel_ok)
+        self._obj.on_consumer_cancel_ok(mock.Mock())
+        self.assertTrue(self._obj.is_idle)
+        self.assertEqual(self._obj.channel.close.call_count, 0)
+        # shutdown closes the channel instead of cancelling a second time
+        self._obj.shutdown()
+        self.assertTrue(self._obj.is_shutting_down)
+        self.assertEqual(self._obj.channel.basic_cancel.call_count, 1)
+        self.assertEqual(self._obj.channel.close.call_count, 1)
+
+    def test_stop_consuming_while_not_active_does_nothing(self):
+        self._obj.set_state(self._obj.STATE_IDLE)
+        self._obj.channel = mock.Mock()
+        self._obj.stop_consuming()
+        self.assertTrue(self._obj.is_idle)
+        self.assertEqual(self._obj.channel.basic_cancel.call_count, 0)

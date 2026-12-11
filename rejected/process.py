@@ -40,9 +40,11 @@ class Callbacks:
     """Slotted callback classes to fix namedtuple issue in 3.9"""
     __slots__ = ['on_ready', 'on_connection_failure', 'on_closed',
                  'on_blocked', 'on_unblocked', 'on_confirmation',
-                 'on_delivery', 'on_return']
+                 'on_delivery', 'on_return', 'on_consumer_cancelled']
+
     def __init__(self, on_ready, on_connection_failure, on_closed, on_blocked,
-                 on_unblocked, on_confirmation, on_delivery, on_return):
+                 on_unblocked, on_confirmation, on_delivery, on_return,
+                 on_consumer_cancelled):
         self.on_ready = on_ready
         self.on_connection_failure = on_connection_failure
         self.on_closed = on_closed
@@ -51,6 +53,7 @@ class Callbacks:
         self.on_confirmation = on_confirmation
         self.on_delivery = on_delivery
         self.on_return = on_return
+        self.on_consumer_cancelled = on_consumer_cancelled
 
 
 class Connection(state.State):
@@ -63,6 +66,7 @@ class Connection(state.State):
         super(Connection, self).__init__()
         self.blocked = False
         self.callbacks = callbacks
+        self.cancelling = False
         self.channel = None
         self.config = config
         self.should_consume = should_consume
@@ -74,6 +78,17 @@ class Connection(state.State):
 
         # Override STOPPED with CLOSED
         self.STATES[0x08] = 'CLOSED'
+
+    @property
+    def is_cancelling(self):
+        """Returns ``True`` while the ``Basic.Cancel`` sent by
+        :meth:`stop_consuming` is waiting for RabbitMQ to reply. Deliveries
+        can still arrive until then.
+
+        :rtype: bool
+
+        """
+        return self.cancelling and self.is_idle
 
     @property
     def is_closed(self):
@@ -99,15 +114,65 @@ class Connection(state.State):
             LOGGER.debug('Connection %s is already shutting down', self.name)
             return
 
+        # Capture the state before changing it; the checks below would
+        # otherwise never match and the channel would always be closed
+        # without cancelling the consumer first
+        connecting, active = self.is_connecting, self.is_active
         self.set_state(self.STATE_SHUTTING_DOWN)
         LOGGER.debug('Connection %s is shutting down', self.name)
-        if self.is_active:
+        if connecting:
+            # The connection is still opening or is reopening its channel,
+            # so there is no channel to close. Close the connection itself;
+            # pika invokes on_open_error if it never finished opening and
+            # on_closed otherwise, both of which report back to the process.
+            LOGGER.debug('Connection %s is closing while connecting',
+                         self.name)
+            try:
+                self.connection.close()
+            except exceptions.ConnectionWrongStateError as error:
+                LOGGER.debug('Connection %s is already closing: %s',
+                             self.name, error)
+        elif active:
             LOGGER.debug('Connection %s is sending a Basic.Cancel to RabbitMQ',
                          self.name)
-            self.channel.basic_cancel(self.on_consumer_cancelled,
-                                      self.consumer_tag)
+            self.channel.basic_cancel(consumer_tag=self.consumer_tag,
+                                      callback=self.on_consumer_cancelled)
         else:
             self.channel.close()
+
+    def stop_consuming(self):
+        """Send a ``Basic.Cancel`` so that RabbitMQ stops delivering
+        messages on this connection, leaving the channel open so that a
+        message that is still being processed can publish and be
+        acknowledged on it. :meth:`shutdown` closes the channel later.
+
+        """
+        if not self.is_active:
+            LOGGER.debug('Connection %s is not consuming', self.name)
+            return
+        LOGGER.debug('Connection %s is sending a Basic.Cancel to RabbitMQ '
+                     'and keeping the channel open', self.name)
+        # Go idle now rather than on Basic.CancelOk so that shutdown closes
+        # the channel directly instead of sending a second Basic.Cancel,
+        # which pika ignores for a consumer that is already cancelling
+        self.set_state(self.STATE_IDLE)
+        self.cancelling = True
+        self.channel.basic_cancel(consumer_tag=self.consumer_tag,
+                                  callback=self.on_consumer_cancel_ok)
+
+    def on_consumer_cancel_ok(self, _frame):
+        """Invoked by pika when RabbitMQ replies with ``Basic.CancelOk``
+        to the ``Basic.Cancel`` sent by :meth:`stop_consuming`. Unlike
+        :meth:`on_consumer_cancelled`, the channel is left open. No more
+        deliveries arrive for the consumer after this point.
+
+        :param pika.frame.Method _frame: The Basic.CancelOk frame
+
+        """
+        LOGGER.info('Connection %s consumer has been cancelled, leaving '
+                    'the channel open', self.name)
+        self.cancelling = False
+        self.callbacks.on_consumer_cancelled(self.name)
 
     def on_open(self, connection):
         """Invoked when the connection is opened
@@ -183,6 +248,7 @@ class Connection(state.State):
 
         """
         del self.channel
+        self.cancelling = False
 
         try:
             reply_code = closing_reason.reply_code
@@ -259,6 +325,7 @@ class Connection(state.State):
 
         """
         LOGGER.info('Connection %s consumer has been cancelled', self.name)
+        self.cancelling = False
         if not self.is_shutting_down:
             self.set_state(self.STATE_SHUTTING_DOWN)
         self.channel.close()
@@ -401,7 +468,8 @@ class Process(multiprocessing.Process, state.State):
                                    self.on_connection_unblocked,
                                    self.on_confirmation,
                                    self.on_delivery,
-                                   self.on_returned)
+                                   self.on_returned,
+                                   self.on_consumer_cancelled)
         self.connections = {}
         self.consumer = None
         self.consumer_lock = None
@@ -434,16 +502,17 @@ class Process(multiprocessing.Process, state.State):
         :type message: rejected.data.Message
 
         """
-        if not self.connections[message.connection].is_running:
-            LOGGER.warning('Can not ack message, disconnected from RabbitMQ')
+        if not message.channel.is_open:
+            LOGGER.warning('Can not ack message %s, the channel it was '
+                           'delivered on is closed', message.delivery_tag)
             self.counters[self.CLOSED_ON_COMPLETE] += 1
-            self.connections[message.connection].shutdown()
             return
 
         LOGGER.debug('Acking %s', message.delivery_tag)
         message.channel.basic_ack(delivery_tag=message.delivery_tag)
         self.counters[self.ACKED] += 1
-        self.measurement.set_tag(self.ACKED, True)
+        if self.measurement is not None:
+            self.measurement.set_tag(self.ACKED, True)
 
     def calc_velocity(self, values):
         """Return the message consuming velocity for the process.
@@ -553,8 +622,12 @@ class Process(multiprocessing.Process, state.State):
         """
         # Only allow for a single message to be processed at a time
         with (yield self.consumer_lock.acquire()):
-            if self.is_idle:
-                self.set_state(self.STATE_PROCESSING)
+            # RabbitMQ has already acknowledged a message delivered in
+            # auto-ack mode, so one that is pending when a stop is
+            # requested is processed rather than lost
+            if self.is_idle or (self.is_waiting_to_shutdown and self.no_ack):
+                if self.is_idle:
+                    self.set_state(self.STATE_PROCESSING)
                 self.delivery_time = start_time = time.time()
                 self.active_message = message
 
@@ -575,22 +648,37 @@ class Process(multiprocessing.Process, state.State):
 
                 LOGGER.debug('Finished processing message: %r', result)
                 self.on_processed(message, result, start_time)
-            elif self.is_waiting_to_shutdown:
-                LOGGER.info(
-                    'Requeueing pending message due to pending shutdown')
-                self.reject(message, True)
-                self.shutdown_connections()
             elif self.is_shutting_down:
-                LOGGER.info('Requeueing pending message due to shutdown')
-                self.reject(message, True)
-                self.on_ready_to_stop()
+                if self.no_ack:
+                    LOGGER.warning('Dropping message %s delivered in '
+                                   'auto-ack mode during shutdown',
+                                   message.delivery_tag)
+                else:
+                    LOGGER.info('Requeueing pending message due to shutdown')
+                    self.reject(message, True)
+                # Keep the IOLoop running until the connections have closed
+                # so that any ack/nack frames still buffered by pika are
+                # written to the socket. on_connection_closed invokes
+                # on_ready_to_stop once the last connection is closed.
+                self.shutdown_connections()
+                if all(c.is_closed for c in self.connections.values()):
+                    self.on_ready_to_stop()
             else:
                 LOGGER.warning('Exiting invoke_consumer without processing, '
                                'this should not happen. State: %s',
                                self.state_description)
         if self.pending:
-            self.ioloop.add_callback(
-                self.invoke_consumer, self.pending.popleft())
+            self.ioloop.add_callback(self.invoke_pending_message)
+
+    def invoke_pending_message(self):
+        """Invoke the consumer with the next pending message, if any. The
+        message is removed from ``pending`` only here, in the same IOLoop
+        callback that claims it, so that a stop request can not complete
+        while a message is scheduled but not yet being processed.
+
+        """
+        if self.pending:
+            self.invoke_consumer(self.pending.popleft())
 
     @property
     def is_processing(self):
@@ -616,21 +704,40 @@ class Process(multiprocessing.Process, state.State):
             LOGGER.warning('Connection %s was closed, reconnecting', name)
             return self.connections[name].connect()
 
+        if self.is_waiting_to_shutdown:
+            # A message may still be processing or pending; the stop
+            # completes, and the process is told it is ready to stop,
+            # once finish_stop_request allows it
+            return self.finish_stop_request()
+
         ready = all(c.is_closed for c in self.connections.values())
-        if (self.is_shutting_down or self.is_waiting_to_shutdown) and ready:
+        if self.is_shutting_down and ready:
             self.on_ready_to_stop()
 
     def on_connection_failure(self, *args, **kwargs):
         ready = all(c.is_closed for c in self.connections.values())
         LOGGER.warning('Connection failure while %s - Ready to stop: %r',
                        self.state_description, ready)
-        if (self.is_connecting or self.is_idle or self.is_shutting_down or
-                self.is_waiting_to_shutdown) and ready:
+        if self.is_waiting_to_shutdown:
+            return self.finish_stop_request()
+        if (self.is_connecting or self.is_idle or
+                self.is_shutting_down) and ready:
             self.on_ready_to_stop()
 
     def on_connection_ready(self, name):
         LOGGER.debug('Connection %s indicated it is ready', name)
         self.consumer.set_channel(name, self.connections[name].channel)
+        if self.is_shutting_down:
+            LOGGER.info('Connection %s is ready while shutting down, '
+                        'closing it', name)
+            self.connections[name].shutdown()
+            return
+        if self.is_waiting_to_shutdown:
+            LOGGER.info('Connection %s is ready while a stop is pending, '
+                        'not consuming', name)
+            # The channel was lost along with any cancel it was waiting on
+            self.finish_stop_request()
+            return
         if all(c.is_idle for c in self.connections.values()):
             for key in self.connections.keys():
                 if self.connections[key].should_consume:
@@ -660,6 +767,55 @@ class Process(multiprocessing.Process, state.State):
         if self.is_processing:
             self.consumer.on_confirmation(name, delivered, delivery_tag)
 
+    def on_consumer_cancelled(self, name):
+        """Invoked when RabbitMQ confirms the ``Basic.Cancel`` sent on a
+        connection while a stop was pending. No more deliveries arrive on
+        that connection, so the stop may be able to complete.
+
+        :param str name: The connection name
+
+        """
+        LOGGER.debug('Connection %s consumer cancel confirmed', name)
+        self.finish_stop_request()
+
+    def finish_stop_request(self):
+        """Shut down the connections once a stop that was requested while
+        a message was being processed can complete: no message is being
+        processed, every consumer cancel has been confirmed by RabbitMQ so
+        no more deliveries can arrive, and in auto-ack mode every pending
+        message has been processed. Pending messages in ack mode are
+        requeued while the channels they arrived on are still open.
+
+        If every connection closed while the stop was pending, there is no
+        close callback still to come, so the process is told that it is
+        ready to stop from here.
+
+        """
+        if not self.is_waiting_to_shutdown or self.active_message is not None:
+            return
+        if self.no_ack and self.pending:
+            # RabbitMQ has already acknowledged these messages, so they
+            # are processed before the connections are closed
+            LOGGER.info('Processing %i pending auto-ack message(s) before '
+                        'shutting down', len(self.pending))
+            return
+        cancelling = [name for name, connection in self.connections.items()
+                      if connection.is_cancelling]
+        if cancelling:
+            # Deliveries that RabbitMQ dispatched before it processed the
+            # cancel still arrive until Basic.CancelOk, and pika discards
+            # any that arrive on a closing channel
+            LOGGER.info('Waiting for RabbitMQ to confirm the consumer '
+                        'cancel on %s before shutting down',
+                        ', '.join(cancelling))
+            return
+        self.set_state(self.STATE_SHUTTING_DOWN)
+        while self.pending:
+            self.reject(self.pending.popleft(), True)
+        self.shutdown_connections()
+        if all(c.is_closed for c in self.connections.values()):
+            self.on_ready_to_stop()
+
     def on_delivery(self, name, channel, method, properties, body):
         """Process a message from Rabbit
 
@@ -673,6 +829,12 @@ class Process(multiprocessing.Process, state.State):
         message = data.Message(name, channel, method, properties, body, False)
         if self.is_processing:
             self.pending.append(message)
+            if self.active_message is None and self.no_ack:
+                # A stop is pending and the process is only waiting for
+                # RabbitMQ to confirm the cancel. The message has already
+                # been acknowledged, so process it now rather than leaving
+                # it pending with nothing to trigger the drain
+                self.invoke_pending_message()
         else:
             self.invoke_consumer(message)
 
@@ -860,18 +1022,21 @@ class Process(multiprocessing.Process, state.State):
         if self.no_ack:
             raise RuntimeError('Can not rejected messages when ack is False')
 
-        if not self.connections[message.connection].is_running:
-            LOGGER.warning('Can not nack message, disconnected from RabbitMQ')
+        if not message.channel.is_open:
+            LOGGER.warning('Can not nack message %s, the channel it was '
+                           'delivered on is closed', message.delivery_tag)
             self.counters[self.CLOSED_ON_COMPLETE] += 1
-            self.connections[message.connection].shutdown()
             return
 
         LOGGER.warning('Rejecting message %s %s requeue', message.delivery_tag,
                        'with' if requeue else 'without')
         message.channel.basic_nack(
             delivery_tag=message.delivery_tag, requeue=requeue)
-        self.measurement.set_tag(self.NACKED, True)
-        self.measurement.set_tag(self.REQUEUED, requeue)
+        # The measurement is reset once processing completes, and pending
+        # messages are requeued during shutdown after that point
+        if self.measurement is not None:
+            self.measurement.set_tag(self.NACKED, True)
+            self.measurement.set_tag(self.REQUEUED, requeue)
 
     def report_stats(self):
         """Create the dict of stats data for the MCP stats queue"""
@@ -901,8 +1066,7 @@ class Process(multiprocessing.Process, state.State):
         self.active_message = None
         self.measurement = None
         if self.is_waiting_to_shutdown:
-            self.set_state(self.STATE_SHUTTING_DOWN)
-            self.shutdown_connections()
+            self.finish_stop_request()
         elif self.is_processing:
             self.set_state(self.STATE_IDLE)
         elif self.is_idle or self.is_connecting or self.is_shutting_down:
@@ -1103,8 +1267,12 @@ class Process(multiprocessing.Process, state.State):
         if not self.is_shutting_down:
             self.set_state(self.STATE_SHUTTING_DOWN)
         for name in self.connections:
-            if self.connections[name].is_running:
-                self.connections[name].shutdown()
+            connection = self.connections[name]
+            # A connection that is reopening its channel is connecting, not
+            # running. It must be shut down too, otherwise it never closes
+            # and on_connection_closed never finds every connection closed.
+            if connection.is_running or connection.is_connecting:
+                connection.shutdown()
 
     def stop(self, signum=None, _unused=None):
         """Stop the consumer from consuming by calling BasicCancel and setting
@@ -1125,16 +1293,27 @@ class Process(multiprocessing.Process, state.State):
             LOGGER.warning('Stop requested but already waiting to shut down')
             return
 
-        # Stop consuming and close AMQP connections
-        self.shutdown_connections()
-
-        # Wait until the consumer has finished processing to shutdown
+        # If a message is being processed, wait for it to finish before
+        # touching the connections. Cancelling the consumer here would close
+        # the channel as soon as RabbitMQ acknowledges the cancel, and the
+        # in-flight message could no longer publish, ack, or nack on it.
+        # reset_state invokes shutdown_connections once processing completes.
         if self.is_processing:
             LOGGER.info('Waiting for consumer to finish processing')
             self.set_state(self.STATE_STOP_REQUESTED)
+            # Stop RabbitMQ from delivering any more messages now, so that
+            # in auto-ack mode no more acknowledged messages arrive that
+            # would be lost once the connections are closed. The stop
+            # completes in finish_stop_request once processing is done and
+            # RabbitMQ has confirmed every cancel.
+            for connection in self.connections.values():
+                connection.stop_consuming()
             if signum == signal.SIGTERM:
                 signal.siginterrupt(signal.SIGTERM, False)
             return
+
+        # Stop consuming and close AMQP connections
+        self.shutdown_connections()
 
     def stop_consumer(self):
         """Stop the consumer object and allow it to do a clean shutdown if it

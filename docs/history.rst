@@ -1,6 +1,17 @@
 Changelog
 =========
 
+Unreleased
+----------
+- Fix a race on shutdown that closed the AMQP channel while a message was still being processed. ``Process.stop`` cancelled the consumer before checking whether a message was in flight, and because ``shutdown_connections`` changes the state to shutting down, the in-flight check never matched. The channel was closed as soon as RabbitMQ acknowledged the cancel, so a consumer that published or acked after that point raised ``ChannelWrongStateError``. The process now enters the stop-requested state and leaves the connections open until processing completes.
+- When a message that was delivered before the cancel took effect is requeued during shutdown, wait for the connections to close before stopping the IOLoop so that buffered ack/nack frames are written to the socket.
+- Shut down connections that are reopening their channel when the process stops. They were skipped because they are not in a running state, so the process never saw every connection close and was killed by the master process after the shutdown timeout.
+- Check the delivery channel rather than the connection state when acking or nacking a message, so that a pending message requeued during shutdown is nacked instead of logging a misleading disconnect warning and counting as closed on complete.
+- Send ``Basic.Cancel`` as soon as a stop is requested while a message is being processed, without closing the channel, so that RabbitMQ stops delivering messages while the in-flight message finishes. The channel is closed once processing completes and RabbitMQ has confirmed the cancel with ``Basic.CancelOk``, since deliveries that were already dispatched still arrive until then and pika discards deliveries on a closing channel. In auto-ack mode, messages that were delivered before the cancel took effect are processed before shutting down instead of being rejected, which raised ``RuntimeError`` and lost messages RabbitMQ had already acknowledged. In ack mode they are requeued before the channel is closed.
+- Do not stop the IOLoop while a message is still being processed when a connection closes or fails after a stop was requested. The process waited for the message to finish only while the connections stayed open; if one closed, every connection being closed stopped the consumer and the IOLoop at once while ``execute`` was still waiting. The stop now completes after processing, and after any pending auto-ack messages are processed, and the process stops itself if the connections are already closed by then.
+- Send ``Basic.Cancel`` before closing the channel when a connection that is consuming is shut down. The state was changed to shutting down before the check for an active consumer, so the channel was always closed directly, and the ``basic_cancel`` arguments were passed positionally in the order pika 0.x used rather than by keyword.
+- Add the ``shutdown_timeout`` application setting to configure how long the master process waits for consumer processes to finish and exit before they are forcibly killed. The default of 5 seconds matches the previous fixed wait. Values that are not a positive number are logged and replaced with the default.
+
 3.23.2
 ------
 - Allow :meth:`rejected.consumer.Consumer.shutdown` to be asynchronous by decorating it with :func:`tornado.gen.coroutine`. When it returns a future, the process waits for it to complete before stopping the IOLoop so that consumers can flush or close asynchronous clients during shutdown.

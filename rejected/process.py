@@ -676,8 +676,14 @@ class Process(multiprocessing.Process, state.State):
         callback that claims it, so that a stop request can not complete
         while a message is scheduled but not yet being processed.
 
+        Nothing is claimed while another message is active. A delivery
+        that arrived after the drain was scheduled can already be
+        processing, and a message removed now would wait on the consumer
+        lock where a stop can not see it. The active message schedules
+        the next drain when it finishes.
+
         """
-        if self.pending:
+        if self.pending and self.active_message is None:
             self.invoke_consumer(self.pending.popleft())
 
     @property
@@ -1020,7 +1026,14 @@ class Process(multiprocessing.Process, state.State):
 
         """
         if self.no_ack:
-            raise RuntimeError('Can not rejected messages when ack is False')
+            # RabbitMQ acknowledged the message on delivery, so there is
+            # nothing to nack. Raising here would leave the process in the
+            # processing state with the message still active, and a later
+            # stop would wait forever for it to finish.
+            LOGGER.warning('Can not reject message %s delivered in auto-ack '
+                           'mode, it is already acknowledged',
+                           message.delivery_tag)
+            return
 
         if not message.channel.is_open:
             LOGGER.warning('Can not nack message %s, the channel it was '
@@ -1256,10 +1269,14 @@ class Process(multiprocessing.Process, state.State):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
         signal.signal(signal.SIGPROF, self.on_sigprof)
-        signal.signal(signal.SIGABRT, self.stop)
-
         signal.siginterrupt(signal.SIGPROF, False)
-        signal.siginterrupt(signal.SIGABRT, False)
+
+        # Run stop on the IOLoop rather than in the signal handler itself.
+        # A handler can interrupt reset_state between its state check and
+        # setting the state back to idle, which would overwrite the stop
+        # request and leave the process idle until it is killed.
+        self.ioloop.asyncio_loop.add_signal_handler(
+            signal.SIGABRT, self.stop, signal.SIGABRT)
         LOGGER.debug('Signal handlers setup')
 
     def shutdown_connections(self):

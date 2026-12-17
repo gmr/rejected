@@ -108,6 +108,18 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
                 name='MockProcess',
                 kwargs=kwargs or self.new_kwargs(self.mock_args))
 
+    def setup_process(self, new_process):
+        """Run ``setup`` on the test IOLoop without installing the stop
+        signal handler in the test process.
+
+        :param rejected.process.Process new_process: the process to set up
+
+        """
+        new_process.ioloop = self.io_loop
+        with mock.patch.object(self.io_loop.asyncio_loop,
+                               'add_signal_handler'):
+            new_process.setup()
+
     def test_app_id(self):
         expectation = 'rejected/%s' % __version__
         self.assertEqual(self._obj.AMQP_APP_ID, expectation)
@@ -170,11 +182,21 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         self.assertIsNone(new_process.get_consumer(config))
 
     def test_setup_signal_handlers(self):
-        signals = [mock.call(signal.SIGPROF, self._obj.on_sigprof),
-                   mock.call(signal.SIGABRT, self._obj.stop)]
+        """``stop`` is run on the IOLoop by the asyncio signal handler
+        rather than directly in a signal handler, where it could interrupt
+        ``reset_state`` and have its stop request overwritten.
+
+        """
+        self._obj.ioloop = mock.Mock(spec=self.io_loop)
+        signals = [mock.call(signal.SIGPROF, self._obj.on_sigprof)]
         with mock.patch('signal.signal') as signal_signal:
             self._obj.setup_sighandlers()
             signal_signal.assert_has_calls(signals, any_order=True)
+        for call in signal_signal.call_args_list:
+            self.assertNotEqual(call.args[0], signal.SIGABRT)
+        add_signal_handler = self._obj.ioloop.asyncio_loop.add_signal_handler
+        add_signal_handler.assert_called_once_with(
+            signal.SIGABRT, self._obj.stop, signal.SIGABRT)
 
     def mock_setup(self, new_process=None, side_effect=None):
         with mock.patch('signal.signal', side_effect=side_effect):
@@ -182,7 +204,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
                             return_value=(mock.Mock, None)):
                 if not new_process:
                     new_process = self.new_process(self.mock_args)
-                    new_process.setup()
+                    self.setup_process(new_process)
 
                 new_process.measurement = mock.Mock()
                 return new_process
@@ -222,7 +244,7 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         args = copy.deepcopy(self.mock_args)
         del args['config']['Consumers']['MockConsumer']['qos_prefetch']
         mock_process = self.new_process(args)
-        mock_process.setup()
+        self.setup_process(mock_process)
         self.assertEqual(mock_process.qos_prefetch,
                          process.Process.QOS_PREFETCH_COUNT)
 
@@ -385,6 +407,23 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         self.assertEqual(mocks.CHANNEL.basic_nack.call_args,
                          mock.call(delivery_tag=mocks.METHOD.delivery_tag,
                                    requeue=True))
+        self.assertEqual(
+            mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 0)
+
+    def test_reject_in_auto_ack_mode_logs_and_returns(self):
+        """RabbitMQ has already acknowledged a message delivered in
+        auto-ack mode, so there is nothing to nack and ``reject`` must
+        not raise, or ``on_processed`` never resets the state.
+
+        """
+        mock_process = self.mock_setup()
+        self.auto_ack()
+        mock_process.measurement = None
+        channel = mock.Mock()
+        channel.is_open = True
+        message = self.new_message(channel)
+        mock_process.reject(message, True)
+        self.assertEqual(channel.basic_nack.call_count, 0)
         self.assertEqual(
             mock_process.counters[mock_process.CLOSED_ON_COMPLETE], 0)
 
@@ -774,6 +813,103 @@ class TestProcess(testing.AsyncTestCase, test_state.TestState):
         self.assertTrue(mock_process.is_shutting_down)
         self.assertEqual(ready_to_stop.call_count, 1)
         self.assertEqual(mock_conn.shutdown.call_count, 0)
+
+    @testing.gen_test
+    def test_requeued_auto_ack_message_does_not_block_stop(self):
+        """A consumer that requeues, drops, or fails a message in auto-ack
+        mode must still let the process reset its state, otherwise a stop
+        waits forever for a message that has already finished.
+
+        """
+        mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
+        self.auto_ack()
+        mock_process.ioloop = self.io_loop
+
+        @gen.coroutine
+        def execute(_message, _measurement):
+            mock_process.stop(signal.SIGABRT)
+            raise gen.Return(data.MESSAGE_REQUEUE)
+
+        mock_process.consumer.execute.side_effect = execute
+        message = self.new_message()
+        yield mock_process.invoke_consumer(message)
+        self.assertIsNone(mock_process.active_message)
+        self.assertEqual(message.channel.basic_nack.call_count, 0)
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
+
+    @testing.gen_test
+    def test_pending_message_is_not_claimed_while_another_is_active(self):
+        """The drain scheduled when a message finishes must not remove the
+        next pending message if a newer delivery has already started. The
+        removed message would wait on the consumer lock where a stop can
+        not see it, and in auto-ack mode would be dropped once the active
+        message finished and the connections were closed.
+
+        """
+        mock_process, mock_conn = self.stop_setup(process.Process.STATE_IDLE)
+        self.auto_ack()
+        mock_process.ioloop = self.io_loop
+        processed, results = [], []
+
+        def execute(message, _measurement):
+            processed.append(message)
+            results.append(concurrent.Future())
+            return results[-1]
+
+        channel = mock.Mock()
+        channel.is_open = True
+
+        def deliver(body):
+            mock_process.on_delivery('MockConnection', channel, mocks.METHOD,
+                                     mocks.PROPERTIES, body)
+
+        def bodies(messages):
+            return [message.body for message in messages]
+
+        mock_process.consumer.execute.side_effect = execute
+
+        # The first message is being processed when the second arrives,
+        # so the second is pending
+        invoked = mock_process.invoke_consumer(self.new_message(channel))
+        deliver('second')
+        self.assertEqual(bodies(mock_process.pending), ['second'])
+
+        # Finishing the first message schedules the drain of the pending
+        # message. The third message is delivered on the same IOLoop
+        # iteration, before the drain callback runs, and starts first.
+        results[0].set_result(data.MESSAGE_ACK)
+        self.io_loop.add_callback(deliver, 'third')
+        yield invoked
+        yield gen.moment
+        self.assertEqual(mock_process.active_message.body, 'third')
+        self.assertEqual(len(processed), 2)
+
+        # The drain must leave the second message pending where a stop
+        # request can see it
+        for _ in range(5):
+            yield gen.moment
+        self.assertEqual(bodies(mock_process.pending), ['second'])
+
+        mock_process.stop(signal.SIGABRT)
+        self.assertTrue(mock_process.is_waiting_to_shutdown)
+        results[1].set_result(data.MESSAGE_ACK)
+        for _ in range(20):
+            if len(processed) == 3:
+                break
+            yield gen.sleep(0.01)
+        self.assertEqual(bodies(processed)[1:], ['third', 'second'])
+        self.assertTrue(mock_process.is_waiting_to_shutdown)
+        self.assertEqual(mock_conn.shutdown.call_count, 0)
+
+        results[2].set_result(data.MESSAGE_ACK)
+        for _ in range(20):
+            if mock_conn.shutdown.call_count:
+                break
+            yield gen.sleep(0.01)
+        self.assertEqual(len(mock_process.pending), 0)
+        self.assertTrue(mock_process.is_shutting_down)
+        self.assertEqual(mock_conn.shutdown.call_count, 1)
 
     @testing.gen_test
     def test_pending_auto_ack_message_during_shutdown_is_dropped(self):

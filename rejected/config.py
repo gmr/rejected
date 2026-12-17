@@ -35,6 +35,9 @@ class Settings:
     def get(self, key: str, default: typing.Any = None) -> typing.Any:
         return self._data.get(key, default)
 
+    def setdefault(self, key: str, default: typing.Any = None) -> typing.Any:
+        return self._data.setdefault(key, default)
+
     def __contains__(self, name: str) -> bool:
         return name in self._data
 

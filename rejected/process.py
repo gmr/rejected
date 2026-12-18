@@ -601,8 +601,11 @@ class Process(multiprocessing.Process, state.State):
             # Added after the custom measurements are collected so that
             # Prometheus keeps a single message age histogram.
             if age > 0:
+                # A message that failed to decode never reached execute
                 ctx.measurement.add_duration(
-                    ctx.message_age_key or self.consumer.message_age_key(), age
+                    ctx.message_age_key
+                    or self.consumer._resolve_message_age_key(ctx),
+                    age,
                 )
 
         if self.statsd:

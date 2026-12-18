@@ -144,7 +144,6 @@ class _Consumer:
 
         """
         msg = ctx.message
-        ctx.message_age_key = self._resolve_message_age_key(ctx)
 
         # Ensure correlation ID, carrying it on the message so it stays
         # correct per-message when processing concurrently. The contextvar
@@ -155,6 +154,10 @@ class _Consumer:
         self._correlation_id = cid
         log.correlation_id.set(cid)
         log.processing_context.set(ctx)
+
+        # Only messages with a timestamp have an age to report
+        if msg.timestamp:
+            ctx.message_age_key = self._resolve_message_age_key(ctx)
 
         if msg.type:
             self.set_sentry_context('type', msg.type)
@@ -313,7 +316,15 @@ class _Consumer:
         return self.MESSAGE_AGE_KEY
 
     def _resolve_message_age_key(self, ctx: models.ProcessingContext) -> str:
-        return self.message_age_key()
+        # The key only names a metric, so a failing override must not
+        # fail the message.
+        try:
+            return self.message_age_key()
+        except Exception:
+            self.logger.exception(
+                'message_age_key() failed, using %r', self.MESSAGE_AGE_KEY
+            )
+            return self.MESSAGE_AGE_KEY
 
     async def publish_message(
         self,
@@ -604,12 +615,15 @@ class Consumer(_Consumer):
 
     def _resolve_message_age_key(self, ctx: models.ProcessingContext) -> str:
         # Overrides may read message properties, which are only populated
-        # while _context is set.
-        previous, self._context = self._context, ctx
+        # while _context is set. A message dropped in _pre_execute never
+        # reaches _run_consumer, so the body cache is reset here too.
+        previous_context, self._context = self._context, ctx
+        previous_body, self._message_body = self._message_body, _UNSET
         try:
-            return self.message_age_key()
+            return super()._resolve_message_age_key(ctx)
         finally:
-            self._context = previous
+            self._context = previous_context
+            self._message_body = previous_body
 
     async def _process_standard(self) -> None:
         await self.prepare()

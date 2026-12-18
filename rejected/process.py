@@ -584,12 +584,6 @@ class Process(multiprocessing.Process, state.State):
         ctx.measurement.set_tag(self.PROCESSED, True)
         self._processed_count += 1
 
-        if ctx.message.timestamp:
-            age = (
-                datetime.datetime.now(tz=datetime.UTC) - ctx.message.timestamp
-            )
-            self._message_age_observations.append(age.total_seconds())
-
         # Accumulate into cumulative counts for stats reporting
         for key, value in ctx.measurement.tags.items():
             if isinstance(value, bool) and value:
@@ -598,6 +592,18 @@ class Process(multiprocessing.Process, state.State):
                 )
 
         self._collect_custom_measurements(ctx.measurement)
+
+        if ctx.message.timestamp:
+            age = (
+                datetime.datetime.now(tz=datetime.UTC) - ctx.message.timestamp
+            ).total_seconds()
+            self._message_age_observations.append(age)
+            # Added after the custom measurements are collected so that
+            # Prometheus keeps a single message age histogram.
+            if age > 0:
+                ctx.measurement.add_duration(
+                    self.consumer.message_age_key(), age
+                )
 
         if self.statsd:
             self._submit_statsd(ctx.measurement)

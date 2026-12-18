@@ -144,6 +144,7 @@ class _Consumer:
 
         """
         msg = ctx.message
+        ctx.message_age_key = self._resolve_message_age_key(ctx)
 
         # Ensure correlation ID, carrying it on the message so it stays
         # correct per-message when processing concurrently. The contextvar
@@ -310,6 +311,9 @@ class _Consumer:
 
     def message_age_key(self) -> str:
         return self.MESSAGE_AGE_KEY
+
+    def _resolve_message_age_key(self, ctx: models.ProcessingContext) -> str:
+        return self.message_age_key()
 
     async def publish_message(
         self,
@@ -597,6 +601,15 @@ class Consumer(_Consumer):
             await self.on_finish()
             self._context = None
             self._message_body = _UNSET
+
+    def _resolve_message_age_key(self, ctx: models.ProcessingContext) -> str:
+        # Overrides may read message properties, which are only populated
+        # while _context is set.
+        previous, self._context = self._context, ctx
+        try:
+            return self.message_age_key()
+        finally:
+            self._context = previous
 
     async def _process_standard(self) -> None:
         await self.prepare()

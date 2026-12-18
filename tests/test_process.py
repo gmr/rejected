@@ -470,7 +470,7 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self.assertEqual(p.state, p.STATE_IDLE)
 
     def _process_aged_message(
-        self, age: float, key: str = 'message_age'
+        self, age: float, key: str = 'message_age', ctx_key: str | None = None
     ) -> tuple[process.Process, mock.Mock]:
         p = self.mock_setup()
         statsd = mock.Mock()
@@ -483,6 +483,7 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
             }
         )
         ctx = _make_ctx(channel=mock.Mock(is_open=True), message=message)
+        ctx.message_age_key = ctx_key
         ctx.result = models.Result.MESSAGE_ACK
         p.on_processed(ctx)
         return p, statsd
@@ -495,6 +496,13 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
 
     def test_on_processed_message_age_uses_consumer_key(self) -> None:
         _p, statsd = self._process_aged_message(5, 'priority-1.message_age')
+        self.assertEqual(len(_timings(statsd, 'priority-1.message_age')), 1)
+        self.assertEqual(_timings(statsd, 'message_age'), [])
+
+    def test_on_processed_message_age_prefers_resolved_key(self) -> None:
+        _p, statsd = self._process_aged_message(
+            5, ctx_key='priority-1.message_age'
+        )
         self.assertEqual(len(_timings(statsd, 'priority-1.message_age')), 1)
         self.assertEqual(_timings(statsd, 'message_age'), [])
 

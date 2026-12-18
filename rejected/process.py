@@ -602,7 +602,7 @@ class Process(multiprocessing.Process, state.State):
             # Prometheus keeps a single message age histogram.
             if age > 0:
                 ctx.measurement.add_duration(
-                    self.consumer.message_age_key(), age
+                    ctx.message_age_key or self.consumer.message_age_key(), age
                 )
 
         if self.statsd:

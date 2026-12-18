@@ -155,7 +155,6 @@ class _Consumer:
         log.correlation_id.set(cid)
         log.processing_context.set(ctx)
 
-        # Only messages with a timestamp have an age to report
         if msg.timestamp:
             ctx.message_age_key = self._resolve_message_age_key(ctx)
 
@@ -614,9 +613,8 @@ class Consumer(_Consumer):
             self._message_body = _UNSET
 
     def _resolve_message_age_key(self, ctx: models.ProcessingContext) -> str:
-        # Overrides may read message properties, which are only populated
-        # while _context is set. A message dropped in _pre_execute never
-        # reaches _run_consumer, so the body cache is reset here too.
+        # Overrides may read message properties, which need _context. A
+        # message dropped in _pre_execute skips _run_consumer's body reset.
         previous_context, self._context = self._context, ctx
         previous_body, self._message_body = self._message_body, _UNSET
         try:

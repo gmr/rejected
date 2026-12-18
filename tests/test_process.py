@@ -495,7 +495,6 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self.assertAlmostEqual(timings[0], 5, delta=1)
 
     def test_on_processed_resolves_key_for_unexecuted_message(self) -> None:
-        """A message that failed to decode resolves its key here."""
         p, statsd = self._process_aged_message(5, 'priority-1.message_age')
         self.assertEqual(len(_timings(statsd, 'priority-1.message_age')), 1)
         self.assertEqual(_timings(statsd, 'message_age'), [])

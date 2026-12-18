@@ -155,6 +155,9 @@ class _Consumer:
         log.correlation_id.set(cid)
         log.processing_context.set(ctx)
 
+        if msg.timestamp:
+            ctx.message_age_key = self._resolve_message_age_key(ctx)
+
         if msg.type:
             self.set_sentry_context('type', msg.type)
 
@@ -310,6 +313,17 @@ class _Consumer:
 
     def message_age_key(self) -> str:
         return self.MESSAGE_AGE_KEY
+
+    def _resolve_message_age_key(self, ctx: models.ProcessingContext) -> str:
+        # The key only names a metric, so a failing override must not
+        # fail the message.
+        try:
+            return self.message_age_key()
+        except Exception:
+            self.logger.exception(
+                'message_age_key() failed, using %r', self.MESSAGE_AGE_KEY
+            )
+            return self.MESSAGE_AGE_KEY
 
     async def publish_message(
         self,
@@ -597,6 +611,17 @@ class Consumer(_Consumer):
             await self.on_finish()
             self._context = None
             self._message_body = _UNSET
+
+    def _resolve_message_age_key(self, ctx: models.ProcessingContext) -> str:
+        # Overrides may read message properties, which need _context. A
+        # message dropped in _pre_execute skips _run_consumer's body reset.
+        previous_context, self._context = self._context, ctx
+        previous_body, self._message_body = self._message_body, _UNSET
+        try:
+            return super()._resolve_message_age_key(ctx)
+        finally:
+            self._context = previous_context
+            self._message_body = previous_body
 
     async def _process_standard(self) -> None:
         await self.prepare()

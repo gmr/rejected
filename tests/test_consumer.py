@@ -226,6 +226,96 @@ class ConsumerPropertyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(obj.settings.get('foo'), 'bar')
 
 
+class _TypedAgeKeyConsumer(consumer.Consumer):
+    async def process(self) -> None:
+        pass
+
+    def message_age_key(self) -> str:
+        return f'{self.message_type}.message_age'
+
+
+class MessageAgeKeyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_key(self) -> None:
+        ctx = _make_ctx()
+        await TestConsumer(config_module.Settings({}), None).execute(ctx)
+        self.assertEqual(ctx.message_age_key, 'message_age')
+
+    async def test_override_reads_message_properties(self) -> None:
+        obj = _TypedAgeKeyConsumer(config_module.Settings({}), None)
+        ctx = _make_ctx(_make_message(type='priority-1'))
+        await obj.execute(ctx)
+        self.assertEqual(ctx.message_age_key, 'priority-1.message_age')
+        self.assertIsNone(obj._context)
+
+    async def test_dropped_message_gets_key(self) -> None:
+        class Typed(_TypedAgeKeyConsumer):
+            MESSAGE_TYPE = 'expected'
+            DROP_INVALID_MESSAGES = True
+
+        obj = Typed(config_module.Settings({}), None)
+        ctx = _make_ctx(_make_message(type='priority-1'))
+        await obj.execute(ctx)
+        self.assertEqual(ctx.result, models.Result.MESSAGE_DROP)
+        self.assertEqual(ctx.message_age_key, 'priority-1.message_age')
+        self.assertIsNone(obj._context)
+
+    async def test_no_timestamp_skips_key(self) -> None:
+        class C(TestConsumer):
+            def message_age_key(self) -> str:
+                if self.timestamp is None:
+                    raise ValueError('no timestamp')
+                return f'{self.timestamp:%Y}.message_age'
+
+        ctx = _make_ctx(_make_message(timestamp=None))
+        await C(config_module.Settings({}), None).execute(ctx)
+        self.assertIsNone(ctx.message_age_key)
+        self.assertEqual(ctx.result, models.Result.MESSAGE_ACK)
+
+    async def test_failing_override_falls_back(self) -> None:
+        class C(TestConsumer):
+            def message_age_key(self) -> str:
+                raise RuntimeError('boom')
+
+        ctx = _make_ctx()
+        await C(config_module.Settings({}), None).execute(ctx)
+        self.assertEqual(ctx.message_age_key, 'message_age')
+        self.assertEqual(ctx.result, models.Result.MESSAGE_ACK)
+
+    async def test_override_sees_current_correlation_id(self) -> None:
+        class C(TestConsumer):
+            def message_age_key(self) -> str:
+                return f'{self.correlation_id}.message_age'
+
+        ctx = _make_ctx(_make_message(correlation_id='abc'))
+        await C(config_module.Settings({}), None).execute(ctx)
+        self.assertEqual(ctx.message_age_key, 'abc.message_age')
+
+    async def test_dropped_message_body_not_reused(self) -> None:
+        class Typed(TestConsumer):
+            MESSAGE_TYPE = 'expected'
+            DROP_INVALID_MESSAGES = True
+
+            def message_age_key(self) -> str:
+                return f'{self.body}.message_age'
+
+        obj = Typed(config_module.Settings({}), None)
+        first = _make_ctx(_make_message(type='wrong', body='a'))
+        second = _make_ctx(_make_message(type='wrong', body='b'))
+        await obj.execute(first)
+        await obj.execute(second)
+        self.assertEqual(first.message_age_key, 'a.message_age')
+        self.assertEqual(second.message_age_key, 'b.message_age')
+
+    async def test_functional_consumer_default_key(self) -> None:
+        class C(consumer.FunctionalConsumer):
+            async def process(self, ctx: models.ProcessingContext) -> None:
+                pass
+
+        ctx = _make_ctx()
+        await C(config_module.Settings({}), None).execute(ctx)
+        self.assertEqual(ctx.message_age_key, 'message_age')
+
+
 class ConsumerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_finish_is_called(self):
         """#68 finish() runs after process() in the standard lifecycle."""

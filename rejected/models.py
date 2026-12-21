@@ -247,3 +247,4 @@ class ProcessingContext(pydantic.BaseModel):
         default_factory=measurement_mod.Measurement
     )
     result: Result | None = None
+    message_age_key: str | None = None

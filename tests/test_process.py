@@ -118,6 +118,12 @@ def _make_ctx(
     )
 
 
+def _timings(statsd: mock.Mock, key: str) -> list[float]:
+    return [
+        c.args[1] for c in statsd.add_timing.call_args_list if c.args[0] == key
+    ]
+
+
 class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
     _obj: process.Process
     config: typing.ClassVar[config_module.Config] = _make_config()
@@ -462,6 +468,56 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
 
         channel.basic_ack.assert_not_called()
         self.assertEqual(p.state, p.STATE_IDLE)
+
+    def _process_aged_message(
+        self, age: float, key: str = 'message_age', ctx_key: str | None = None
+    ) -> tuple[process.Process, mock.Mock]:
+        p = self.mock_setup()
+        statsd = mock.Mock()
+        p.statsd = statsd
+        p.consumer._resolve_message_age_key.return_value = key
+        message = _make_message().model_copy(
+            update={
+                'timestamp': datetime.datetime.now(tz=datetime.UTC)
+                - datetime.timedelta(seconds=age)
+            }
+        )
+        ctx = _make_ctx(channel=mock.Mock(is_open=True), message=message)
+        ctx.message_age_key = ctx_key
+        ctx.result = models.Result.MESSAGE_ACK
+        p.on_processed(ctx)
+        return p, statsd
+
+    def test_on_processed_submits_message_age_to_statsd(self) -> None:
+        _p, statsd = self._process_aged_message(5)
+        timings = _timings(statsd, 'message_age')
+        self.assertEqual(len(timings), 1)
+        self.assertAlmostEqual(timings[0], 5, delta=1)
+
+    def test_on_processed_resolves_key_for_unexecuted_message(self) -> None:
+        p, statsd = self._process_aged_message(5, 'priority-1.message_age')
+        self.assertEqual(len(_timings(statsd, 'priority-1.message_age')), 1)
+        self.assertEqual(_timings(statsd, 'message_age'), [])
+        p.consumer._resolve_message_age_key.assert_called_once()
+
+    def test_on_processed_message_age_prefers_resolved_key(self) -> None:
+        p, statsd = self._process_aged_message(
+            5, ctx_key='priority-1.message_age'
+        )
+        self.assertEqual(len(_timings(statsd, 'priority-1.message_age')), 1)
+        self.assertEqual(_timings(statsd, 'message_age'), [])
+        p.consumer._resolve_message_age_key.assert_not_called()
+
+    def test_on_processed_message_age_not_a_custom_duration(self) -> None:
+        """Prometheus gets message age from its own histogram only."""
+        p, _statsd = self._process_aged_message(5)
+        self.assertEqual(len(p._message_age_observations), 1)
+        self.assertNotIn('message_age', p._custom_durations)
+
+    def test_on_processed_skips_statsd_message_age_from_future(self) -> None:
+        p, statsd = self._process_aged_message(-60)
+        self.assertEqual(_timings(statsd, 'message_age'), [])
+        self.assertEqual(len(p._message_age_observations), 1)
 
     def test_reject_message_when_connected(self) -> None:
         p = self.mock_setup()

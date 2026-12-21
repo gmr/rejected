@@ -1,8 +1,8 @@
 Changelog
 =========
 
-Unreleased
-----------
+3.23.3
+------
 - Fix a race on shutdown that closed the AMQP channel while a message was still being processed. ``Process.stop`` cancelled the consumer before checking whether a message was in flight, and because ``shutdown_connections`` changes the state to shutting down, the in-flight check never matched. The channel was closed as soon as RabbitMQ acknowledged the cancel, so a consumer that published or acked after that point raised ``ChannelWrongStateError``. The process now enters the stop-requested state and leaves the connections open until processing completes.
 - When a message that was delivered before the cancel took effect is requeued during shutdown, wait for the connections to close before stopping the IOLoop so that buffered ack/nack frames are written to the socket.
 - Shut down connections that are reopening their channel when the process stops. They were skipped because they are not in a running state, so the process never saw every connection close and was killed by the master process after the shutdown timeout.

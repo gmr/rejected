@@ -360,11 +360,11 @@ class RepublishPropertyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(props.expiration, msg.expiration)
 
 
-class PostHogMessageTests(unittest.IsolatedAsyncioTestCase):
-    async def test_send_message_to_posthog(self):
+class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_send_message(self):
         class MC(consumer.Consumer):
             async def process(self):
-                self.send_message_to_posthog(
+                self.error_reporting_send_message(
                     'Unexpected status', {'status_code': 400}, 'warning'
                 )
 
@@ -373,9 +373,58 @@ class PostHogMessageTests(unittest.IsolatedAsyncioTestCase):
         ctx = _make_ctx()
         await obj.execute(ctx)
         self.assertEqual(ctx.result, models.Result.MESSAGE_ACK)
-        proc.send_message_to_posthog.assert_called_once_with(
+        proc.error_reporting_send_message.assert_called_once_with(
             'Unexpected status', {'status_code': 400}, 'warning'
         )
+
+    async def test_context_is_per_message(self):
+        class C(consumer.FunctionalConsumer):
+            async def process(self, ctx):
+                self.error_reporting_set_context('dropped', 'x')
+                self.error_reporting_unset_context('dropped')
+
+                async def child():
+                    self.error_reporting_set_context(
+                        'id', ctx.message.correlation_id
+                    )
+
+                await asyncio.gather(child())
+
+        obj = C(config_module.Settings({}), None)
+        first = _make_ctx(_make_message(correlation_id='a'))
+        second = _make_ctx(_make_message(correlation_id='b'))
+        await asyncio.gather(obj.execute(first), obj.execute(second))
+        self.assertEqual(first.error_context, {'id': 'a'})
+        self.assertEqual(second.error_context, {'id': 'b'})
+
+    async def test_context_is_restored_after_execute(self):
+        class F(consumer.FunctionalConsumer):
+            async def process(self, ctx):
+                pass
+
+        for cls in (TestConsumer, F):
+            with self.subTest(cls.__name__):
+                obj = cls(config_module.Settings({}), None)
+                ctx = _make_ctx()
+                await obj.execute(ctx)
+                obj.error_reporting_set_context('late', 'value')
+                self.assertEqual(ctx.error_context, {})
+
+    async def test_context_outside_a_message_is_ignored(self):
+        obj = consumer.Consumer(config_module.Settings({}), None)
+        obj.error_reporting_set_context('key', 'value')
+        obj.error_reporting_unset_context('key')
+
+    async def test_deprecated_methods_warn(self):
+        obj = consumer.Consumer(config_module.Settings({}), mock.Mock())
+        for name, args in (
+            ('send_exception_to_sentry', (None,)),
+            ('send_exception_to_posthog', (None,)),
+            ('set_sentry_context', ('tag', 'value')),
+            ('unset_sentry_context', ('tag',)),
+        ):
+            with self.subTest(name), self.assertWarns(FutureWarning):
+                getattr(obj, name)(*args)
 
 
 class ProcessingExceptionsHeaderTests(unittest.IsolatedAsyncioTestCase):

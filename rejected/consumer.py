@@ -90,7 +90,7 @@ class _Consumer:
         )
         self.logger = log.CorrelationAdapter(self._logger, self)
 
-        self.set_sentry_context('consumer', self.name)
+        self._set_sentry_tag('consumer', self.name)
 
     # --- Lifecycle hooks (override in subclasses) ---
 
@@ -127,12 +127,16 @@ class _Consumer:
         The result is stored on ``ctx.result``.
 
         """
-        result = self._pre_execute(ctx)
-        if result is not None:
-            ctx.result = result
-            return
+        token = log.processing_context.set(ctx)
+        try:
+            result = self._pre_execute(ctx)
+            if result is not None:
+                ctx.result = result
+                return
 
-        ctx.result = await self._run_consumer(ctx)
+            ctx.result = await self._run_consumer(ctx)
+        finally:
+            log.processing_context.reset(token)
 
     def _pre_execute(
         self, ctx: models.ProcessingContext
@@ -153,13 +157,12 @@ class _Consumer:
             msg.correlation_id = cid
         self._correlation_id = cid
         log.correlation_id.set(cid)
-        log.processing_context.set(ctx)
 
         if msg.timestamp:
             ctx.message_age_key = self._resolve_message_age_key(ctx)
 
         if msg.type:
-            self.set_sentry_context('type', msg.type)
+            self._set_sentry_tag('type', msg.type)
 
         # Validate message type
         if self.MESSAGE_TYPE:
@@ -363,26 +366,45 @@ class _Consumer:
             body=body,
         )
 
-    def send_exception_to_sentry(self, exc_info: typing.Any) -> None:
-        self._process.send_exception_to_sentry(exc_info)
+    def error_reporting_set_context(self, key: str, value: str) -> None:
+        """Add a value to the error reports of the current message.
 
-    def send_exception_to_posthog(self, exc_info: typing.Any) -> None:
-        self._process.send_exception_to_posthog(exc_info)
+        The value is discarded when the message is done. This does nothing
+        if no message is being processed.
 
-    def send_message_to_posthog(
+        """
+        ctx = log.processing_context.get()
+        if ctx:
+            ctx.error_context[key] = value
+
+    def error_reporting_unset_context(self, key: str) -> None:
+        """Remove a value from the error reports of the current message."""
+        ctx = log.processing_context.get()
+        if ctx:
+            ctx.error_context.pop(key, None)
+
+    def error_reporting_send_exception(self, exc_info: typing.Any) -> None:
+        """Send an exception to the configured error reporting services.
+
+        :param exc_info: exception information from :func:`sys.exc_info`
+
+        """
+        self._process.error_reporting_send_exception(exc_info)
+
+    def error_reporting_send_message(
         self,
         message: str,
         properties: dict[str, typing.Any] | None = None,
-        level: log.PostHogLevel = 'error',
+        level: log.ErrorLevel = 'error',
     ) -> None:
-        """Send a text message to PostHog error tracking.
+        """Send a text message to the configured error reporting services.
 
         Use this to report a problem that has no exception. The event has
         the properties of the AMQP message that is being processed, but not
-        its body or headers. This does nothing if PostHog is not configured.
+        its body or headers.
 
         Keep ``message`` constant and put variable data in ``properties``, so
-        that PostHog groups the events into one issue.
+        that the events group into one issue.
 
         :param message: constant text that describes the problem
         :param properties: optional event properties. They replace properties
@@ -390,15 +412,40 @@ class _Consumer:
         :param level: severity of the event
 
         """
-        self._process.send_message_to_posthog(message, properties, level)
+        self._process.error_reporting_send_message(message, properties, level)
+
+    def send_exception_to_sentry(self, exc_info: typing.Any) -> None:
+        """Deprecated: use :meth:`error_reporting_send_exception`."""
+        log.warn_deprecated(
+            'send_exception_to_sentry', 'error_reporting_send_exception'
+        )
+        self._process.send_exception_to_sentry(exc_info)
+
+    def send_exception_to_posthog(self, exc_info: typing.Any) -> None:
+        """Deprecated: use :meth:`error_reporting_send_exception`."""
+        log.warn_deprecated(
+            'send_exception_to_posthog', 'error_reporting_send_exception'
+        )
+        self._process.send_exception_to_posthog(exc_info)
 
     def set_sentry_context(self, tag: str, value: str) -> None:
-        if sentry_sdk and self._process and self._process.sentry_client:
-            sentry_sdk.set_tag(tag, value)
+        """Deprecated: use :meth:`error_reporting_set_context`."""
+        log.warn_deprecated(
+            'set_sentry_context', 'error_reporting_set_context'
+        )
+        self._set_sentry_tag(tag, value)
 
     def unset_sentry_context(self, tag: str) -> None:
+        """Deprecated: use :meth:`error_reporting_unset_context`."""
+        log.warn_deprecated(
+            'unset_sentry_context', 'error_reporting_unset_context'
+        )
         if sentry_sdk and self._process and self._process.sentry_client:
             sentry_sdk.get_isolation_scope().remove_tag(tag)
+
+    def _set_sentry_tag(self, tag: str, value: str) -> None:
+        if sentry_sdk and self._process and self._process.sentry_client:
+            sentry_sdk.set_tag(tag, value)
 
     def require_setting(
         self, name: str, feature: str = 'this feature'
@@ -476,12 +523,10 @@ class _Consumer:
         self, ctx: models.ProcessingContext, msg_format: str, *args: typing.Any
     ) -> None:
         if self._process:
-            # Report to PostHog before logging: the PostHog log handler then
-            # skips the exception, so the event keeps the message properties.
-            self._process.send_exception_to_posthog(sys.exc_info(), ctx)
+            # Report before logging: the PostHog log handler then skips the
+            # exception, so the event keeps the message properties.
+            self._process.error_reporting_send_exception(sys.exc_info(), ctx)
         self.logger.exception(msg_format, *args, exc_info=True)
-        if self._process:
-            self._process.send_exception_to_sentry(sys.exc_info(), ctx)
 
     @staticmethod
     def _get_pika_properties(
@@ -617,11 +662,15 @@ class Consumer(_Consumer):
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
-            result = self._pre_execute(ctx)
-            if result is not None:
-                ctx.result = result
-                return
-            ctx.result = await self._run_consumer(ctx)
+            token = log.processing_context.set(ctx)
+            try:
+                result = self._pre_execute(ctx)
+                if result is not None:
+                    ctx.result = result
+                    return
+                ctx.result = await self._run_consumer(ctx)
+            finally:
+                log.processing_context.reset(token)
 
     async def _run_consumer(
         self, ctx: models.ProcessingContext

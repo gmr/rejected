@@ -397,6 +397,19 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.error_context, {'id': 'a'})
         self.assertEqual(second.error_context, {'id': 'b'})
 
+    async def test_context_is_restored_after_execute(self):
+        class F(consumer.FunctionalConsumer):
+            async def process(self, ctx):
+                pass
+
+        for cls in (TestConsumer, F):
+            with self.subTest(cls.__name__):
+                obj = cls(config_module.Settings({}), None)
+                ctx = _make_ctx()
+                await obj.execute(ctx)
+                obj.error_reporting_set_context('late', 'value')
+                self.assertEqual(ctx.error_context, {})
+
     async def test_context_outside_a_message_is_ignored(self):
         obj = consumer.Consumer(config_module.Settings({}), None)
         obj.error_reporting_set_context('key', 'value')

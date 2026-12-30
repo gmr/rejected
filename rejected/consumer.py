@@ -127,12 +127,16 @@ class _Consumer:
         The result is stored on ``ctx.result``.
 
         """
-        result = self._pre_execute(ctx)
-        if result is not None:
-            ctx.result = result
-            return
+        token = log.processing_context.set(ctx)
+        try:
+            result = self._pre_execute(ctx)
+            if result is not None:
+                ctx.result = result
+                return
 
-        ctx.result = await self._run_consumer(ctx)
+            ctx.result = await self._run_consumer(ctx)
+        finally:
+            log.processing_context.reset(token)
 
     def _pre_execute(
         self, ctx: models.ProcessingContext
@@ -153,7 +157,6 @@ class _Consumer:
             msg.correlation_id = cid
         self._correlation_id = cid
         log.correlation_id.set(cid)
-        log.processing_context.set(ctx)
 
         if msg.timestamp:
             ctx.message_age_key = self._resolve_message_age_key(ctx)
@@ -659,11 +662,15 @@ class Consumer(_Consumer):
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
-            result = self._pre_execute(ctx)
-            if result is not None:
-                ctx.result = result
-                return
-            ctx.result = await self._run_consumer(ctx)
+            token = log.processing_context.set(ctx)
+            try:
+                result = self._pre_execute(ctx)
+                if result is not None:
+                    ctx.result = result
+                    return
+                ctx.result = await self._run_consumer(ctx)
+            finally:
+                log.processing_context.reset(token)
 
     async def _run_consumer(
         self, ctx: models.ProcessingContext

@@ -50,6 +50,11 @@ from . import config as config_module
 
 LOGGER = logging.getLogger(__name__)
 
+ExcInfo = (
+    tuple[type[BaseException], BaseException, types.TracebackType]
+    | tuple[None, None, None]
+)
+
 
 class Process(multiprocessing.Process, state.State):
     """Core process class that manages the consumer object and communicates
@@ -726,11 +731,10 @@ class Process(multiprocessing.Process, state.State):
             raise exceptions.InitializationError(message) from error
         except exceptions.InitializationError:
             exc_info = sys.exc_info()
-        # Report to PostHog before logging: the PostHog log handler then
-        # skips the exception, so it is not sent two times.
-        self.send_exception_to_posthog(exc_info)
+        # Report before logging: the PostHog log handler then skips the
+        # exception, so it is not sent two times.
+        self.error_reporting_send_exception(exc_info)
         LOGGER.error(message, exc_info=exc_info)
-        self.send_exception_to_sentry(exc_info)
         self.initialize_failed = True
         self.on_startup_error(message)
 
@@ -886,21 +890,95 @@ class Process(multiprocessing.Process, state.State):
                     self.config.shutdown_timeout,
                 )
 
-    def send_exception_to_sentry(
-        self,
-        exc_info: (
-            tuple[type[BaseException], BaseException, types.TracebackType]
-            | tuple[None, None, None]
-        ),
-        ctx: models.ProcessingContext | None = None,
+    def error_reporting_send_exception(
+        self, exc_info: ExcInfo, ctx: models.ProcessingContext | None = None
     ) -> None:
-        """Send an exception to Sentry if enabled.
+        """Send an exception to Sentry and PostHog, if they are enabled.
 
-        :param tuple exc_info: exception information as returned from
-            :func:`sys.exc_info`
-        :param ctx: optional processing context for the message being handled
+        :param exc_info: exception information from :func:`sys.exc_info`
+        :param ctx: processing context, default is that of the current task
 
         """
+        ctx = ctx or log.processing_context.get()
+        self._send_exception_to_posthog(exc_info, ctx)
+        self._send_exception_to_sentry(exc_info, ctx)
+
+    def error_reporting_send_message(
+        self,
+        message: str,
+        properties: dict[str, typing.Any] | None = None,
+        level: log.ErrorLevel = 'error',
+        ctx: models.ProcessingContext | None = None,
+    ) -> None:
+        """Send a text message to Sentry and PostHog, if they are enabled.
+
+        :param message: constant text that describes the problem
+        :param properties: optional event properties. They replace properties
+            of the AMQP message that have the same name.
+        :param level: severity of the event
+        :param ctx: processing context, default is that of the current task
+
+        """
+        ctx = ctx or log.processing_context.get()
+        if self.posthog_client:
+            LOGGER.debug('Sending message to PostHog')
+            # The SDK captures only exceptions, so make the event here
+            self.posthog_client.capture(
+                '$exception',
+                properties={
+                    **log.posthog_properties(ctx),
+                    **(properties or {}),
+                    '$exception_list': [
+                        {
+                            'type': 'Message',
+                            'value': message,
+                            'mechanism': {'handled': True, 'synthetic': True},
+                        }
+                    ],
+                    '$exception_level': level,
+                },
+            )
+        if self.sentry_client and sentry_sdk:
+            LOGGER.debug('Sending message to sentry')
+            extras = {
+                'consumer_name': self.consumer_name,
+                **log.message_properties(ctx),
+                **(properties or {}),
+            }
+            with sentry_sdk.new_scope() as scope:
+                self._set_sentry_tags(scope, ctx)
+                for key, value in extras.items():
+                    scope.set_extra(key, value)
+                sentry_sdk.capture_message(message, level=level, scope=scope)
+
+    def send_exception_to_sentry(
+        self, exc_info: ExcInfo, ctx: models.ProcessingContext | None = None
+    ) -> None:
+        """Deprecated: use :meth:`error_reporting_send_exception`."""
+        log.warn_deprecated(
+            'send_exception_to_sentry', 'error_reporting_send_exception'
+        )
+        self._send_exception_to_sentry(exc_info, ctx)
+
+    def send_exception_to_posthog(
+        self, exc_info: ExcInfo, ctx: models.ProcessingContext | None = None
+    ) -> None:
+        """Deprecated: use :meth:`error_reporting_send_exception`."""
+        log.warn_deprecated(
+            'send_exception_to_posthog', 'error_reporting_send_exception'
+        )
+        self._send_exception_to_posthog(exc_info, ctx)
+
+    @staticmethod
+    def _set_sentry_tags(
+        scope: typing.Any, ctx: models.ProcessingContext | None
+    ) -> None:
+        for key, value in (ctx.error_context if ctx else {}).items():
+            scope.set_tag(key, value)
+
+    def _send_exception_to_sentry(
+        self, exc_info: ExcInfo, ctx: models.ProcessingContext | None = None
+    ) -> None:
         if not self.sentry_client or not sentry_sdk:
             LOGGER.debug('No sentry_client, aborting')
             return
@@ -913,26 +991,15 @@ class Process(multiprocessing.Process, state.State):
         )
         LOGGER.debug('Sending exception to sentry')
         with sentry_sdk.new_scope() as scope:
+            self._set_sentry_tags(scope, ctx)
             scope.set_extra('consumer_name', self.consumer_name)
             scope.set_extra('message', message)
             scope.set_extra('time_spent', duration)
             sentry_sdk.capture_exception(exc_info, scope=scope)
 
-    def send_exception_to_posthog(
-        self,
-        exc_info: (
-            tuple[type[BaseException], BaseException, types.TracebackType]
-            | tuple[None, None, None]
-        ),
-        ctx: models.ProcessingContext | None = None,
+    def _send_exception_to_posthog(
+        self, exc_info: ExcInfo, ctx: models.ProcessingContext | None = None
     ) -> None:
-        """Send an exception to PostHog if enabled.
-
-        :param tuple exc_info: exception information as returned from
-            :func:`sys.exc_info`
-        :param ctx: optional processing context for the message being handled
-
-        """
         if not self.posthog_client:
             LOGGER.debug('No posthog_client, aborting')
             return
@@ -943,43 +1010,6 @@ class Process(multiprocessing.Process, state.State):
         )
         LOGGER.debug('Sending exception to PostHog')
         self.posthog_client.capture_exception(exc_info, properties=properties)
-
-    def send_message_to_posthog(
-        self,
-        message: str,
-        properties: dict[str, typing.Any] | None = None,
-        level: log.PostHogLevel = 'error',
-        ctx: models.ProcessingContext | None = None,
-    ) -> None:
-        """Send a text message to PostHog error tracking if enabled.
-
-        :param message: constant text that describes the problem
-        :param properties: optional event properties. They replace properties
-            of the AMQP message that have the same name.
-        :param level: severity of the event
-        :param ctx: optional processing context for the message being handled
-
-        """
-        if not self.posthog_client:
-            LOGGER.debug('No posthog_client, aborting')
-            return
-        LOGGER.debug('Sending message to PostHog')
-        # The SDK captures only exceptions, so make the exception event here
-        self.posthog_client.capture(
-            '$exception',
-            properties={
-                **log.posthog_properties(ctx or log.processing_context.get()),
-                **(properties or {}),
-                '$exception_list': [
-                    {
-                        'type': 'Message',
-                        'value': message,
-                        'mechanism': {'handled': True, 'synthetic': True},
-                    }
-                ],
-                '$exception_level': level,
-            },
-        )
 
     def setup(self) -> None:
         """Initialize the consumer, setting up needed attributes and connecting

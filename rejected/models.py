@@ -248,3 +248,4 @@ class ProcessingContext(pydantic.BaseModel):
     )
     result: Result | None = None
     message_age_key: str | None = None
+    error_context: dict[str, str] = pydantic.Field(default_factory=dict)

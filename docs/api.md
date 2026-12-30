@@ -19,11 +19,14 @@ The primary base classes for building message consumers.
         - on_unblocked
         - on_confirmation
         - publish_message
+        - error_reporting_set_context
+        - error_reporting_unset_context
+        - error_reporting_send_exception
+        - error_reporting_send_message
         - set_sentry_context
         - unset_sentry_context
         - send_exception_to_sentry
         - send_exception_to_posthog
-        - send_message_to_posthog
         - require_setting
         - stats_add_duration
         - stats_incr

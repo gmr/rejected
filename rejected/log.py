@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextvars
 import logging
 import math
+import os
 import time
 import typing
+import warnings
 
 from . import exceptions, models
 
@@ -66,16 +68,27 @@ processing_context: contextvars.ContextVar[models.ProcessingContext | None] = (
 )
 
 
-# Severity of an event in PostHog error tracking
-PostHogLevel = typing.Literal[
-    'fatal', 'error', 'warning', 'log', 'info', 'debug'
-]
+# Severity of a message in error tracking
+ErrorLevel = typing.Literal['fatal', 'error', 'warning', 'info', 'debug']
+
+_PACKAGE_DIR = os.path.dirname(__file__) + os.sep
 
 
-def posthog_properties(
+def warn_deprecated(name: str, replacement: str) -> None:
+    """Warn that the caller of rejected uses a deprecated method."""
+    # The warning points at the first frame outside rejected. A consumer
+    # method and the process method that it calls then warn only one time.
+    warnings.warn(
+        f'{name}() is deprecated, use {replacement}()',
+        FutureWarning,
+        skip_file_prefixes=(_PACKAGE_DIR,),
+    )
+
+
+def message_properties(
     ctx: models.ProcessingContext | None,
 ) -> dict[str, typing.Any]:
-    """Return the PostHog event properties for the message in ctx.
+    """Return the error event properties for the message in ctx.
 
     The body and headers are not sent: they can hold PII.
 
@@ -87,6 +100,18 @@ def posthog_properties(
         (time.monotonic() - ctx.received_at) * 1000
     )
     return properties
+
+
+def posthog_properties(
+    ctx: models.ProcessingContext | None,
+) -> dict[str, typing.Any]:
+    """Return the message properties and the error context of ctx. A message
+    property replaces a context value that has the same name.
+
+    """
+    if ctx is None:
+        return {}
+    return {**ctx.error_context, **message_properties(ctx)}
 
 
 class PostHogHandler(logging.Handler):

@@ -48,6 +48,7 @@ class PostHogHandlerTests(unittest.TestCase):
         ctx = mock.Mock()
         ctx.message.model_dump.return_value = {'delivery_tag': 7}
         ctx.received_at = 0
+        ctx.error_context = {'step': 'save'}
         token = log.processing_context.set(ctx)
         self.addCleanup(log.processing_context.reset, token)
         self.log_error(ValueError('boom'))

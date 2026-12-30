@@ -382,7 +382,7 @@ with the updated settings — no full process restart required.
 | `self.io_loop` | `asyncio.get_event_loop()` |
 | `self.yield_to_ioloop()` | `await asyncio.sleep(0)` |
 | `self.reply(...)` | Use `await self.publish_message(...)` with `reply_to` |
-| `self.sentry_client` | Use `self.send_exception_to_sentry()` |
+| `self.sentry_client` | Use `self.error_reporting_send_exception()` |
 | `self.stats_add_timing(...)` | `self.stats_add_duration(...)` |
 | `self.statsd_add_timing(...)` | `self.stats_add_duration(...)` |
 | `self.statsd_incr(...)` | `self.stats_incr(...)` |
@@ -425,14 +425,14 @@ at `ERROR` with exception information. It does not report
 `RejectedException` or its subclasses (`ConsumerException`,
 `MessageException`, `ProcessingException`). Sentry skips the same
 exceptions. To report
-an exception yourself, call `self.send_exception_to_posthog(sys.exc_info())`.
+an exception yourself, call `self.error_reporting_send_exception(sys.exc_info())`.
 
 To report a problem that has no exception, call
-`self.send_message_to_posthog()`. Keep the message constant and put variable
-data in `properties`, so that PostHog groups the events into one issue:
+`self.error_reporting_send_message()`. Keep the message constant and put variable
+data in `properties`, so that the events group into one issue:
 
 ```python
-self.send_message_to_posthog(
+self.error_reporting_send_message(
     'Unexpected response from the account API',
     properties={'status_code': response.status_code},
     level='warning',  # the default is 'error'
@@ -443,6 +443,30 @@ Each event carries `consumer_name`, `consumer_version`, `rejected_version`,
 and `environment` (from the `ENVIRONMENT` environment variable). The
 `application`, `team` and `project_type` properties of `rejected-posthog`
 are not set.
+
+## Error Reporting Methods
+
+The error reporting methods send to every configured service (Sentry and
+PostHog). The methods that name one service are deprecated. They still work,
+and they emit a `FutureWarning`.
+
+| Deprecated | Replacement |
+|------------|-------------|
+| `send_exception_to_sentry` | `error_reporting_send_exception` |
+| `send_exception_to_posthog` | `error_reporting_send_exception` |
+| `set_sentry_context` | `error_reporting_set_context` |
+| `unset_sentry_context` | `error_reporting_unset_context` |
+
+Before you change to the new methods:
+
+- The new context goes to PostHog as well as Sentry. Remove message bodies and
+  other PII from context values.
+- The new context lasts for one message. Set it again for each message. Outside
+  a message (for example in `initialize()`) it is ignored.
+- Replace a pair of calls to both `send_exception_to_*` methods with one call.
+- rejected now reports processing errors with
+  `Process.error_reporting_send_exception`. Update tests that expect
+  `send_exception_to_sentry` or `send_exception_to_posthog` for these errors.
 
 ## Prometheus Metrics (new)
 

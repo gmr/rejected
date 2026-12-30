@@ -8,6 +8,7 @@ import sys
 import time
 import typing
 import unittest
+import warnings
 from unittest import mock
 
 from rejected import (
@@ -325,24 +326,18 @@ class TestProcess(unittest.IsolatedAsyncioTestCase, test_state.TestState):
         self.assertEqual(handlers, [signal.SIG_IGN])
 
     def test_setup_stops_when_initialize_fails(self) -> None:
-        with (
-            mock.patch.object(
-                process.Process, 'send_exception_to_sentry'
-            ) as sentry,
-            mock.patch.object(
-                process.Process, 'send_exception_to_posthog'
-            ) as posthog,
-        ):
+        with mock.patch.object(
+            process.Process, 'error_reporting_send_exception'
+        ) as report:
             p = self.mock_setup(
                 initialize=mock.AsyncMock(side_effect=RuntimeError('boom'))
             )
         self.assertTrue(p.is_stopped)
         self.assertTrue(p.initialize_failed)
         self.assertFalse(p.connections)
-        for reporter in (sentry, posthog):
-            exc_info = reporter.call_args.args[0]
-            self.assertIsInstance(exc_info[1], exceptions.InitializationError)
-            self.assertIsInstance(exc_info[1].__cause__, RuntimeError)
+        exc_info = report.call_args.args[0]
+        self.assertIsInstance(exc_info[1], exceptions.InitializationError)
+        self.assertIsInstance(exc_info[1].__cause__, RuntimeError)
 
     def test_run_exits_with_code_after_initialize_error(self) -> None:
         p = self.new_process(self.mock_args)
@@ -993,7 +988,7 @@ class PostHogTests(unittest.TestCase):
             },
         )
 
-    def test_send_exception_to_posthog(self) -> None:
+    def test_error_reporting_send_exception(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
         obj.posthog_client = mock.Mock()
         ctx = _make_ctx(message=_make_message())
@@ -1001,7 +996,7 @@ class PostHogTests(unittest.TestCase):
             raise ValueError('boom')
         except ValueError:
             exc_info = sys.exc_info()
-        obj.send_exception_to_posthog(exc_info, ctx)
+        obj.error_reporting_send_exception(exc_info, ctx)
         args, kwargs = obj.posthog_client.capture_exception.call_args
         self.assertEqual(args, (exc_info,))
         properties = kwargs['properties']
@@ -1010,20 +1005,20 @@ class PostHogTests(unittest.TestCase):
         self.assertNotIn('body', properties)
         self.assertNotIn('headers', properties)
 
-    def test_send_exception_to_posthog_ignores_handled(self) -> None:
+    def test_error_reporting_send_exception_ignores_handled(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
         obj.posthog_client = mock.Mock()
         try:
             raise consumer.ProcessingException('handled')
         except consumer.ProcessingException:
-            obj.send_exception_to_posthog(sys.exc_info())
+            obj.error_reporting_send_exception(sys.exc_info())
         obj.posthog_client.capture_exception.assert_not_called()
 
-    def test_send_message_to_posthog(self) -> None:
+    def test_error_reporting_send_message(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
         obj.posthog_client = mock.Mock()
         ctx = _make_ctx(message=_make_message())
-        obj.send_message_to_posthog(
+        obj.error_reporting_send_message(
             'Unexpected status',
             {
                 'status_code': 400,
@@ -1056,29 +1051,70 @@ class PostHogTests(unittest.TestCase):
         self.assertNotIn('body', properties)
         self.assertNotIn('headers', properties)
 
-    def test_send_message_to_posthog_uses_current_context(self) -> None:
+    def test_error_reporting_send_message_uses_current_context(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
         obj.posthog_client = mock.Mock()
         token = log.processing_context.set(_make_ctx(message=_make_message()))
         self.addCleanup(log.processing_context.reset, token)
-        obj.send_message_to_posthog('Unexpected status')
+        obj.error_reporting_send_message('Unexpected status')
         properties = obj.posthog_client.capture.call_args.kwargs['properties']
         self.assertEqual(properties['delivery_tag'], 1)
         self.assertEqual(properties['$exception_level'], 'error')
 
-    def test_send_message_to_posthog_without_context(self) -> None:
+    def test_error_reporting_send_message_without_context(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
         obj.posthog_client = mock.Mock()
-        obj.send_message_to_posthog('Unexpected status')
+        obj.error_reporting_send_message('Unexpected status')
         properties = obj.posthog_client.capture.call_args.kwargs['properties']
         self.assertEqual(
             set(properties), {'$exception_list', '$exception_level'}
         )
 
-    def test_send_message_to_posthog_without_client(self) -> None:
+    def test_error_reporting_send_message_without_client(self) -> None:
         obj = self.new_process(_CONFIG_RAW)
         self.assertIsNone(obj.posthog_client)
-        obj.send_message_to_posthog('Unexpected status')
+        obj.error_reporting_send_message('Unexpected status')
+
+    def test_error_reporting_sends_to_both_with_context(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        obj.posthog_client = mock.Mock()
+        obj.sentry_client = True
+        ctx = _make_ctx(message=_make_message())
+        ctx.error_context.update({'step': 'save', 'routing_key': 'lost'})
+        try:
+            raise ValueError('boom')
+        except ValueError:
+            exc_info = sys.exc_info()
+        with mock.patch.object(process, 'sentry_sdk') as sdk:
+            scope = sdk.new_scope.return_value.__enter__.return_value
+            obj.error_reporting_send_exception(exc_info, ctx)
+            obj.error_reporting_send_message('Odd', level='info', ctx=ctx)
+        sdk.capture_exception.assert_called_once_with(exc_info, scope=scope)
+        sdk.capture_message.assert_called_once_with(
+            'Odd', level='info', scope=scope
+        )
+        scope.set_tag.assert_any_call('step', 'save')
+        extras = {c.args[0] for c in scope.set_extra.call_args_list}
+        self.assertIn('delivery_tag', extras)
+        self.assertNotIn('headers', extras)
+        for call in (
+            obj.posthog_client.capture_exception.call_args,
+            obj.posthog_client.capture.call_args,
+        ):
+            properties = call.kwargs['properties']
+            self.assertEqual(properties['step'], 'save')
+            self.assertNotEqual(properties['routing_key'], 'lost')
+
+    def test_deprecated_consumer_method_warns_once(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        instance = consumer.Consumer(config_module.Settings({}), obj)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('default')
+            for _ in range(3):
+                instance.send_exception_to_sentry((None, None, None))
+        self.assertEqual(len(caught), 1)
+        self.assertIs(caught[0].category, FutureWarning)
+        self.assertEqual(caught[0].filename, __file__)
 
     def test_setup_sentry_ignores_rejected_exceptions(self) -> None:
         raw = copy.deepcopy(_CONFIG_RAW)

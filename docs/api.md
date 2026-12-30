@@ -23,6 +23,7 @@ The primary base classes for building message consumers.
         - unset_sentry_context
         - send_exception_to_sentry
         - send_exception_to_posthog
+        - send_message_to_posthog
         - require_setting
         - stats_add_duration
         - stats_incr

@@ -10,7 +10,15 @@ import typing
 import unittest
 from unittest import mock
 
-from rejected import __version__, codecs, consumer, exceptions, models, process
+from rejected import (
+    __version__,
+    codecs,
+    consumer,
+    exceptions,
+    log,
+    models,
+    process,
+)
 from rejected import config as config_module
 from rejected import connection as connection_mod
 
@@ -1010,6 +1018,67 @@ class PostHogTests(unittest.TestCase):
         except consumer.ProcessingException:
             obj.send_exception_to_posthog(sys.exc_info())
         obj.posthog_client.capture_exception.assert_not_called()
+
+    def test_send_message_to_posthog(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        obj.posthog_client = mock.Mock()
+        ctx = _make_ctx(message=_make_message())
+        obj.send_message_to_posthog(
+            'Unexpected status',
+            {
+                'status_code': 400,
+                'routing_key': 'custom',
+                '$exception_list': [],
+                '$exception_level': 'debug',
+            },
+            'warning',
+            ctx,
+        )
+        obj.posthog_client.capture.assert_called_once()
+        args, kwargs = obj.posthog_client.capture.call_args
+        self.assertEqual(args, ('$exception',))
+        properties = kwargs['properties']
+        self.assertEqual(
+            properties['$exception_list'],
+            [
+                {
+                    'type': 'Message',
+                    'value': 'Unexpected status',
+                    'mechanism': {'handled': True, 'synthetic': True},
+                }
+            ],
+        )
+        self.assertEqual(properties['$exception_level'], 'warning')
+        self.assertEqual(properties['status_code'], 400)
+        self.assertEqual(properties['routing_key'], 'custom')
+        self.assertEqual(properties['delivery_tag'], 1)
+        self.assertIn('time_spent', properties)
+        self.assertNotIn('body', properties)
+        self.assertNotIn('headers', properties)
+
+    def test_send_message_to_posthog_uses_current_context(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        obj.posthog_client = mock.Mock()
+        token = log.processing_context.set(_make_ctx(message=_make_message()))
+        self.addCleanup(log.processing_context.reset, token)
+        obj.send_message_to_posthog('Unexpected status')
+        properties = obj.posthog_client.capture.call_args.kwargs['properties']
+        self.assertEqual(properties['delivery_tag'], 1)
+        self.assertEqual(properties['$exception_level'], 'error')
+
+    def test_send_message_to_posthog_without_context(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        obj.posthog_client = mock.Mock()
+        obj.send_message_to_posthog('Unexpected status')
+        properties = obj.posthog_client.capture.call_args.kwargs['properties']
+        self.assertEqual(
+            set(properties), {'$exception_list', '$exception_level'}
+        )
+
+    def test_send_message_to_posthog_without_client(self) -> None:
+        obj = self.new_process(_CONFIG_RAW)
+        self.assertIsNone(obj.posthog_client)
+        obj.send_message_to_posthog('Unexpected status')
 
     def test_setup_sentry_ignores_rejected_exceptions(self) -> None:
         raw = copy.deepcopy(_CONFIG_RAW)

@@ -944,6 +944,43 @@ class Process(multiprocessing.Process, state.State):
         LOGGER.debug('Sending exception to PostHog')
         self.posthog_client.capture_exception(exc_info, properties=properties)
 
+    def send_message_to_posthog(
+        self,
+        message: str,
+        properties: dict[str, typing.Any] | None = None,
+        level: log.PostHogLevel = 'error',
+        ctx: models.ProcessingContext | None = None,
+    ) -> None:
+        """Send a text message to PostHog error tracking if enabled.
+
+        :param message: constant text that describes the problem
+        :param properties: optional event properties. They replace properties
+            of the AMQP message that have the same name.
+        :param level: severity of the event
+        :param ctx: optional processing context for the message being handled
+
+        """
+        if not self.posthog_client:
+            LOGGER.debug('No posthog_client, aborting')
+            return
+        LOGGER.debug('Sending message to PostHog')
+        # The SDK captures only exceptions, so make the exception event here
+        self.posthog_client.capture(
+            '$exception',
+            properties={
+                **log.posthog_properties(ctx or log.processing_context.get()),
+                **(properties or {}),
+                '$exception_list': [
+                    {
+                        'type': 'Message',
+                        'value': message,
+                        'mechanism': {'handled': True, 'synthetic': True},
+                    }
+                ],
+                '$exception_level': level,
+            },
+        )
+
     def setup(self) -> None:
         """Initialize the consumer, setting up needed attributes and connecting
         to RabbitMQ.

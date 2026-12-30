@@ -369,6 +369,29 @@ class _Consumer:
     def send_exception_to_posthog(self, exc_info: typing.Any) -> None:
         self._process.send_exception_to_posthog(exc_info)
 
+    def send_message_to_posthog(
+        self,
+        message: str,
+        properties: dict[str, typing.Any] | None = None,
+        level: log.PostHogLevel = 'error',
+    ) -> None:
+        """Send a text message to PostHog error tracking.
+
+        Use this to report a problem that has no exception. The event has
+        the properties of the AMQP message that is being processed, but not
+        its body or headers. This does nothing if PostHog is not configured.
+
+        Keep ``message`` constant and put variable data in ``properties``, so
+        that PostHog groups the events into one issue.
+
+        :param message: constant text that describes the problem
+        :param properties: optional event properties. They replace properties
+            of the AMQP message that have the same name.
+        :param level: severity of the event
+
+        """
+        self._process.send_message_to_posthog(message, properties, level)
+
     def set_sentry_context(self, tag: str, value: str) -> None:
         if sentry_sdk and self._process and self._process.sentry_client:
             sentry_sdk.set_tag(tag, value)

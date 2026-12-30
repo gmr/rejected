@@ -66,6 +66,12 @@ processing_context: contextvars.ContextVar[models.ProcessingContext | None] = (
 )
 
 
+# Severity of an event in PostHog error tracking
+PostHogLevel = typing.Literal[
+    'fatal', 'error', 'warning', 'log', 'info', 'debug'
+]
+
+
 def posthog_properties(
     ctx: models.ProcessingContext | None,
 ) -> dict[str, typing.Any]:

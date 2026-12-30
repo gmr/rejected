@@ -427,6 +427,18 @@ at `ERROR` with exception information. It does not report
 exceptions. To report
 an exception yourself, call `self.send_exception_to_posthog(sys.exc_info())`.
 
+To report a problem that has no exception, call
+`self.send_message_to_posthog()`. Keep the message constant and put variable
+data in `properties`, so that PostHog groups the events into one issue:
+
+```python
+self.send_message_to_posthog(
+    'Unexpected response from the account API',
+    properties={'status_code': response.status_code},
+    level='warning',  # the default is 'error'
+)
+```
+
 Each event carries `consumer_name`, `consumer_version`, `rejected_version`,
 and `environment` (from the `ENVIRONMENT` environment variable). The
 `application`, `team` and `project_type` properties of `rejected-posthog`

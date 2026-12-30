@@ -360,6 +360,24 @@ class RepublishPropertyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(props.expiration, msg.expiration)
 
 
+class PostHogMessageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_send_message_to_posthog(self):
+        class MC(consumer.Consumer):
+            async def process(self):
+                self.send_message_to_posthog(
+                    'Unexpected status', {'status_code': 400}, 'warning'
+                )
+
+        proc = mock.Mock()
+        obj = MC(config_module.Settings({}), proc)
+        ctx = _make_ctx()
+        await obj.execute(ctx)
+        self.assertEqual(ctx.result, models.Result.MESSAGE_ACK)
+        proc.send_message_to_posthog.assert_called_once_with(
+            'Unexpected status', {'status_code': 400}, 'warning'
+        )
+
+
 class ProcessingExceptionsHeaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_numeric_header_does_not_raise(self):
         """#80 a non-numeric X-Processing-Exceptions header is tolerated."""
